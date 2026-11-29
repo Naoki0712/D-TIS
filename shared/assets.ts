@@ -36,9 +36,9 @@ export function stationAsset(code?: string, identity?: string): string {
     const green = identity?.includes("YokohamaMunicipal.Green") === true;
     const limit = green ? 10 : 19;
     if (!/^\d{2}$/.test(number) || Number(number) < 1 || Number(number) > limit) return unknownAsset;
-    if (green) return sitePath(`assets/Green_Line/G-${number}.png`);
+    if (green) return sitePath(`assets/${railwayDefinitions.Green.folder}/G-${number}.png`);
     const names = ["渋谷", "表参道", "外苑前", "青山一丁目", "赤坂見附", "溜池山王", "虎ノ門", "新橋", "銀座", "京橋", "日本橋", "三越前", "神田", "末広町", "上野広小路", "上野", "稲荷町", "田原町", "浅草"];
-    return sitePath(`assets/Ginza_Line/station_icon_g-${number}-${names[Number(number) - 1]}.png`);
+    return sitePath(`assets/${railwayDefinitions.Ginza.folder}/station_icon_g-${number}-${names[Number(number) - 1]}.png`);
   }
   const definition = definitionsBySymbol.get(prefix === "Mb" ? "M" : prefix);
   if (!definition || !stationAssetNumbers[prefix]?.includes(number)) return unknownAsset;

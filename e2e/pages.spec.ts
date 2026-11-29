@@ -2,6 +2,7 @@ import { test, expect, type BrowserContext, type Page, type WebSocketRoute } fro
 import { Buffer } from "node:buffer";
 import { DEFAULT_CLOUD_CONFIG } from "../shared/public-config";
 import { odptFixture } from "./odpt-fixture";
+import { readdirSync } from "node:fs";
 
 const SUPABASE = DEFAULT_CLOUD_CONFIG.url;
 const owner = "10000000-0000-4000-8000-000000000001";
@@ -39,7 +40,18 @@ test("all static entrypoints, stylesheet fonts, and shared images respect the Pa
       expect(url.startsWith(baseURL!)).toBe(true); assets.add(url);
     }
   }
-  for (const suffix of ["logo.svg", "hero.svg", "assets/Logo/1.svg", "assets/unknown.svg", "assets/Hokuso_Line/HS.PNG"]) assets.add(`${baseURL}${suffix}`);
+  for (const suffix of ["logo.svg", "hero.svg", "assets/Logo/1.svg", "assets/unknown.svg", "assets/Station_Number/Hokuso_Line/HS.PNG"]) assets.add(`${baseURL}${suffix}`);
+  // Verify the published package includes every route's artwork, including
+  // nested folders, Japanese filenames, and uppercase extensions on Linux.
+  const artwork = readdirSync(new URL("../assets/Station_Number/", import.meta.url), { recursive: true })
+    .map(file => String(file).replaceAll("\\", "/")).filter(file => /\.(?:png|svg|jpg)$/i.test(file));
+  expect(artwork.length).toBeGreaterThan(1000);
+  for (let i = 0; i < artwork.length; i += 20) await Promise.all(artwork.slice(i, i + 20).map(async file => {
+    const url = `${baseURL}assets/Station_Number/${file.split("/").map(encodeURIComponent).join("/")}`;
+    const response = await request.get(url);
+    expect(response.status(), file).toBe(200);
+    expect(response.headers()["content-type"], file).toMatch(/^image\//);
+  }));
   const fonts = new Set<string>();
   for (const url of assets) {
     const response = await request.get(url); expect(response.status(), url).toBe(200);
