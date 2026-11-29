@@ -55,9 +55,10 @@ test("all static entrypoints, stylesheet fonts, and shared images respect the Pa
 });
 
 test("static Pages applications apply, paint, commit, requery, and relay the actual Signage image", async ({ browser, baseURL }) => {
-  test.setTimeout(120000);
+  test.setTimeout(180000);
   const browserErrors: string[] = [];
   const joins: boolean[] = [];
+  const broadcasts: { source: string; type: string; viewer?: string; bytes: number }[] = [];
   const sockets = new Set<{ ws: WebSocketRoute; topics: Set<string> }>();
   const commits: { source: string; action: string; rendered: string; paused: boolean }[] = [];
   let controllerReadsAfterCommit = 0;
@@ -130,6 +131,8 @@ test("static Pages applications apply, paint, commit, requery, and relay the act
         if (message.event === "phx_join") { joins.push(message.payload.config.private === true); client.topics.add(message.topic); reply(); return; }
         if (message.event === "phx_leave") { client.topics.delete(message.topic); reply(); return; }
         if (message.event === "broadcast") {
+          const payload = message.payload.payload;
+          broadcasts.push({ source, type: payload.type, viewer: payload.viewer, bytes: Buffer.byteLength(JSON.stringify(payload)) });
           reply();
           for (const other of sockets) if (other !== client && other.topics.has(message.topic)) {
             other.ws.send(JSON.stringify([null, null, message.topic, "broadcast", { type: "broadcast", ...message.payload }]));
@@ -154,7 +157,31 @@ test("static Pages applications apply, paint, commit, requery, and relay the act
     await expect(controller.getByLabel("施設名", { exact: true })).toHaveCount(0);
     await expect(controller.getByRole("img", { name: /Signageが送信した画面/ })).toBeVisible({ timeout: 20000 });
     expect(joins.length).toBeGreaterThanOrEqual(2); expect(joins.every(Boolean)).toBe(true);
+    const previewMessages = (type: string) => broadcasts.filter(message => message.type === type).length;
+    const watches = previewMessages("watch"), unwatches = previewMessages("unwatch");
+    // A hidden Controller must release its viewer lease and resume on return.
+    await controller.evaluate(() => {
+      Object.defineProperty(document, "visibilityState", { configurable: true, get: () => "hidden" });
+      Object.defineProperty(document, "hidden", { configurable: true, get: () => true });
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    await expect.poll(() => previewMessages("unwatch")).toBeGreaterThan(unwatches);
+    const hiddenFrames = previewMessages("frame");
+    await controller.waitForTimeout(6000);
+    expect(previewMessages("frame")).toBe(hiddenFrames);
+    await controller.evaluate(() => {
+      Object.defineProperty(document, "visibilityState", { configurable: true, get: () => "visible" });
+      Object.defineProperty(document, "hidden", { configurable: true, get: () => false });
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    await expect.poll(() => previewMessages("watch")).toBeGreaterThan(watches);
+    await expect.poll(() => previewMessages("frame"), { timeout: 12000 }).toBeGreaterThan(hiddenFrames);
+    const quickUnwatches = previewMessages("unwatch");
     await controller.getByRole("button", { name: /クイック設定/ }).click();
+    await expect.poll(() => previewMessages("unwatch")).toBeGreaterThan(quickUnwatches);
+    const quickFrames = previewMessages("frame");
+    await controller.waitForTimeout(6000);
+    expect(previewMessages("frame")).toBe(quickFrames);
     await expect(controller.getByLabel("画面下部のスクロール文面")).toBeEditable();
     await controller.getByRole("button", { name: "＋ 路線を追加する" }).click();
     const routeDialog = controller.getByRole("dialog", { name: "路線を追加", exact: true });
@@ -182,6 +209,17 @@ test("static Pages applications apply, paint, commit, requery, and relay the act
     await expect(controller.locator(".cloud-sync")).toContainText("確定リビジョン 2");
     await expect(signage.getByRole("heading", { name: "表示を停止しています" })).toBeVisible();
     expect(commits[1]).toMatchObject({ source: "signage", action: "display", paused: true });
+    // The paused screen is static: keep the last image fresh with a tiny status,
+    // without uploading the same JPEG again.
+    const beforePausedFrames = previewMessages("frame");
+    await controller.getByRole("button", { name: "今の様子を見る" }).click();
+    await expect.poll(() => previewMessages("frame"), { timeout: 12000 }).toBeGreaterThan(beforePausedFrames);
+    const pausedFrames = previewMessages("frame"), pausedStatuses = previewMessages("preview-status");
+    await expect.poll(() => previewMessages("preview-status"), { timeout: 12000 }).toBeGreaterThan(pausedStatuses);
+    expect(previewMessages("frame")).toBe(pausedFrames);
+    expect(broadcasts.filter(message => message.type === "preview-status").every(message => message.bytes < 256)).toBe(true);
+    await controller.getByRole("button", { name: "トップ", exact: true }).click();
+    await controller.getByRole("button", { name: /クイック設定/ }).click();
     await controller.getByRole("button", { name: "表示を再開", exact: true }).click();
     await expect(controller.locator(".cloud-sync")).toContainText("確定リビジョン 3");
     await expect(signage.locator(".app-facility")).toContainText("試験駅130駅");
@@ -216,16 +254,36 @@ test("static Pages applications apply, paint, commit, requery, and relay the act
     expect(history).toHaveLength(5); expect(reconciliations).toContain("committed");
     await controller.getByRole("button", { name: "今の様子を見る" }).click();
     await expect(controller.getByRole("img", { name: /Signageが送信した画面/ })).toBeVisible({ timeout: 20000 });
-    await expect(controller.getByRole("img", { name: /Signageが送信した画面/ })).toHaveJSProperty("naturalWidth", 1120);
+    await expect(controller.getByRole("img", { name: /Signageが送信した画面/ })).toHaveJSProperty("naturalWidth", 800);
+    await controller.getByRole("button", { name: "一覧に戻る", exact: true }).click();
+    const editorUnwatches = previewMessages("unwatch");
+    await controller.getByRole("button", { name: /エディターで/ }).click();
+    await expect.poll(() => previewMessages("unwatch")).toBeGreaterThan(editorUnwatches);
+    const editorFrames = previewMessages("frame");
+    await controller.waitForTimeout(6000);
+    expect(previewMessages("frame")).toBe(editorFrames);
+    await controller.getByRole("button", { name: "トップ", exact: true }).click();
+    await expect.poll(() => previewMessages("frame"), { timeout: 12000 }).toBeGreaterThan(editorFrames);
     await signage.getByRole("button", { name: "映像で画面を共有" }).click();
     const sharedVideo = controller.getByLabel("Signageの共有映像");
     await expect(sharedVideo).toBeVisible({ timeout: 15000 });
     await expect.poll(() => sharedVideo.evaluate((element: HTMLVideoElement) => element.videoWidth)).toBeGreaterThan(0);
     await expect.poll(() => sharedVideo.evaluate((element: HTMLVideoElement) => element.readyState)).toBeGreaterThanOrEqual(2);
     await expect(controller.getByText("映像で接続中", { exact: true })).toBeVisible();
+    const rtcFrames = previewMessages("frame");
+    await controller.waitForTimeout(6000);
+    expect(previewMessages("frame")).toBe(rtcFrames);
     await signage.getByRole("button", { name: "画面共有を停止" }).click();
     await expect(sharedVideo).toHaveCount(0);
     await expect(controller.getByRole("img", { name: /Signageが送信した画面/ })).toBeVisible();
+    const frames = broadcasts.filter(message => message.type === "frame"), statuses = broadcasts.filter(message => message.type === "preview-status");
+    expect(frames.every(message => message.bytes < 66000)).toBe(true);
+    await test.info().attach("live-preview-traffic", { contentType: "application/json", body: JSON.stringify({
+      frameCount: frames.length, maxFrameBytes: Math.max(...frames.map(message => message.bytes)),
+      meanFrameBytes: Math.round(frames.reduce((total, message) => total + message.bytes, 0) / frames.length),
+      maxStatusBytes: Math.max(...statuses.map(message => message.bytes)),
+      stoppedFrameWindows: ["hidden", "quick", "editor", "WebRTC"],
+    }, null, 2) });
     expect(browserErrors).toEqual([]);
     await signage.screenshot({ path: "artifacts/pages-signage.png", fullPage: true });
     await controller.screenshot({ path: "artifacts/pages-controller.png", fullPage: true });

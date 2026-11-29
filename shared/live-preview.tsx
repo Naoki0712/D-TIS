@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import { toJpeg } from "html-to-image";
 import { previewFontCss } from "./preview-fonts";
+import { PreviewDemand, previewDimensions, PREVIEW_FRAME_INTERVAL_MS, PREVIEW_JPEG_QUALITY,
+  PREVIEW_MAX_JPEG_LENGTH, PREVIEW_WATCH_INTERVAL_MS, PREVIEW_WATCH_TTL_MS } from "./live-preview-policy";
 import type { DeviceChannel } from "./cloud";
 
 function iceServers(): RTCIceServer[] {
@@ -12,70 +14,104 @@ function iceServers(): RTCIceServer[] {
 }
 const err = (error: unknown) => error instanceof Error ? error.message : String(error);
 
-/** Capture the actual rendered Signage DOM; never reconstruct a Controller imitation. */
+/** Capture the actual rendered Signage DOM, only while an image viewer needs it. */
 export function SignageSharing({ channel, outputId }: { channel: DeviceChannel | null; outputId?: string }) {
   const [stream, setStream] = useState<MediaStream | null>(null);
   const [error, setError] = useState("");
-  const peers = useRef(new Map<string, RTCPeerConnection>());
   useEffect(() => {
     if (!channel) return;
-    let alive = true, captureBusy = false, watchUntil = 0, lastCapture = 0;
+    let alive = true, captureBusy = false;
+    let lastCapture: number | null = null, lastJpeg = "";
+    const demand = new PreviewDemand();
+    const peers = new Map<string, RTCPeerConnection>();
     const pendingIce = new Map<string, RTCIceCandidateInit[]>();
+    function closePeer(viewer: string) {
+      const pc = peers.get(viewer);
+      peers.delete(viewer); pendingIce.delete(viewer);
+      if (pc) { pc.onconnectionstatechange = null; pc.onicecandidate = null; pc.close(); }
+    }
     async function offer(viewer: string) {
-      if (!stream || peers.current.has(viewer) || peers.current.size >= 8) return;
+      if (!stream || peers.has(viewer) || peers.size >= 8) return;
       const pc = new RTCPeerConnection({ iceServers: iceServers() });
-      peers.current.set(viewer, pc);
+      peers.set(viewer, pc);
       for (const track of stream.getTracks()) pc.addTrack(track, stream);
-      pc.onicecandidate = event => { if (event.candidate) void channel!.send({ type: "rtc-ice", viewer, from: "signage", candidate: event.candidate.toJSON() }).catch(() => {}); };
+      pc.onicecandidate = event => { if (alive && event.candidate) void channel!.send({ type: "rtc-ice", viewer, from: "signage", candidate: event.candidate.toJSON() }).catch(() => {}); };
       pc.onconnectionstatechange = () => {
-        if (["failed", "closed"].includes(pc.connectionState)) { pc.close(); peers.current.delete(viewer); }
+        if (["failed", "closed", "disconnected"].includes(pc.connectionState)) closePeer(viewer);
       };
-      try { await pc.setLocalDescription(await pc.createOffer()); await channel!.send({ type: "rtc-offer", viewer, description: pc.localDescription!.toJSON() }); }
-      catch (error) { pc.close(); peers.current.delete(viewer); if (alive) setError(err(error)); }
+      try {
+        await pc.setLocalDescription(await pc.createOffer());
+        if (alive && peers.get(viewer) === pc) await channel!.send({ type: "rtc-offer", viewer, description: pc.localDescription!.toJSON() });
+      } catch (error) { if (peers.get(viewer) === pc) closePeer(viewer); if (alive) setError(err(error)); }
     }
     const off = channel.on(message => {
-      if (message.type === "watch" && typeof message.viewer === "string" && message.viewer.length <= 80) {
-        watchUntil = Date.now() + 15000;
-        if (stream) void offer(message.viewer);
+      if (message.type === "watch" && typeof message.viewer === "string" && message.viewer.length > 0 && message.viewer.length <= 80) {
+        // Older Controllers omit preview and continue to receive images.
+        demand.watch(message.viewer, message.preview === "video" ? "video" : "image");
+        if (stream && demand.activeViewers().includes(message.viewer)) void offer(message.viewer);
       }
       if (message.type === "unwatch" && typeof message.viewer === "string") {
-        peers.current.get(message.viewer)?.close(); peers.current.delete(message.viewer);
+        demand.unwatch(message.viewer); closePeer(message.viewer);
       }
       if (message.type === "rtc-answer" && typeof message.viewer === "string") {
-        const pc = peers.current.get(message.viewer);
+        const viewer = message.viewer, pc = peers.get(viewer);
         if (pc && !pc.remoteDescription && message.description) void pc.setRemoteDescription(message.description as RTCSessionDescriptionInit).then(async () => {
-          for (const candidate of pendingIce.get(message.viewer as string) ?? []) await pc.addIceCandidate(candidate);
-          pendingIce.delete(message.viewer as string);
+          for (const candidate of pendingIce.get(viewer) ?? []) await pc.addIceCandidate(candidate);
+          pendingIce.delete(viewer);
         }).catch(error => { if (alive) setError(err(error)); });
       }
       if (message.type === "rtc-ice" && message.from === "controller" && typeof message.viewer === "string" && message.candidate) {
-        const pc = peers.current.get(message.viewer);
+        const pc = peers.get(message.viewer);
         if (pc?.remoteDescription) void pc.addIceCandidate(message.candidate as RTCIceCandidateInit).catch(() => {});
         else if (pc) pendingIce.set(message.viewer, [...(pendingIce.get(message.viewer) ?? []), message.candidate as RTCIceCandidateInit].slice(-64));
       }
     });
     const timer = window.setInterval(() => {
-      if (captureBusy || Date.now() > watchUntil || Date.now() - lastCapture < 2000) return;
+      const now = Date.now(), viewers = new Set(demand.activeViewers(now));
+      for (const viewer of peers.keys()) if (!viewers.has(viewer)) closePeer(viewer);
+      if (captureBusy || !demand.hasImageViewers(now) || lastCapture !== null && now - lastCapture < PREVIEW_FRAME_INTERVAL_MS) return;
       const element = document.querySelector<HTMLElement>(".signage");
-      if (!element) return;
-      captureBusy = true; lastCapture = Date.now();
+      if (!element || !element.scrollWidth || !element.scrollHeight) return;
+      captureBusy = true; lastCapture = now;
+      const requestVersion = demand.frameRequestVersion(now);
       void (async () => {
         try {
           const fonts = await previewFontCss(element);
-          const width = Math.min(1120, element.scrollWidth);
-          const height = Math.min(1600, Math.round(element.scrollHeight * width / element.scrollWidth));
-          const jpeg = await toJpeg(element, { quality: .65, pixelRatio: 1, canvasWidth: width, canvasHeight: height, fontEmbedCSS: fonts,
-            backgroundColor: getComputedStyle(document.body).backgroundColor,
-            filter: node => !(node instanceof HTMLElement && node.hasAttribute("data-preview-ignore")) });
-          if (alive && jpeg.length < 200000) await channel.send({ type: "frame", jpeg, capturedAt: new Date().toISOString(), outputId: outputId ?? "primary", width: element.scrollWidth, height: element.scrollHeight });
-          else if (alive && jpeg.length >= 200000) setError("画像が大きいためプレビューを送信できません。画面共有を使用してください。");
+          if (!alive || !demand.hasImageViewers()) return;
+          const dimensions = previewDimensions(element.scrollWidth, element.scrollHeight);
+          let jpeg = "";
+          // Keep a hard payload budget even for detailed custom layouts.
+          for (const scale of [1, .75, .5]) {
+            jpeg = await toJpeg(element, { quality: PREVIEW_JPEG_QUALITY * scale, pixelRatio: 1,
+              canvasWidth: Math.max(1, Math.round(dimensions.width * scale)), canvasHeight: Math.max(1, Math.round(dimensions.height * scale)),
+              fontEmbedCSS: fonts, backgroundColor: getComputedStyle(document.body).backgroundColor,
+              filter: node => !(node instanceof HTMLElement && node.hasAttribute("data-preview-ignore")) });
+            // Leaving the preview also cancels a capture already in progress.
+            if (!alive || !demand.hasImageViewers()) return;
+            if (jpeg.length < PREVIEW_MAX_JPEG_LENGTH) break;
+          }
+          if (jpeg.length >= PREVIEW_MAX_JPEG_LENGTH) {
+            setError("画像が大きいためプレビューを送信できません。映像での画面共有を使用してください。"); return;
+          }
+          const checkedAt = new Date().toISOString();
+          if (jpeg !== lastJpeg || demand.needsInitialFrame()) {
+            await channel.send({ type: "frame", jpeg, capturedAt: checkedAt, outputId: outputId ?? "primary", width: element.scrollWidth, height: element.scrollHeight });
+            if (!alive) return;
+            lastJpeg = jpeg; demand.frameSent(requestVersion);
+          } else {
+            // A small response keeps a static image fresh without resending it.
+            await channel.send({ type: "preview-status", checkedAt, outputId: outputId ?? "primary" });
+          }
+          if (alive) setError("");
         } catch (error) { if (alive) setError(`画像プレビュー: ${err(error)}`); }
-        finally { captureBusy = false; }
+        finally { captureBusy = false; lastCapture = Date.now(); }
       })();
-    }, 700);
+    }, 500);
+    // Wake existing viewers after the local screen-sharing stream changes.
+    void channel.send({ type: stream ? "rtc-ready" : "rtc-ended" }).catch(() => {});
     return () => {
       alive = false; off(); window.clearInterval(timer);
-      for (const pc of peers.current.values()) pc.close(); peers.current.clear();
+      for (const viewer of peers.keys()) closePeer(viewer);
     };
   }, [channel, stream, outputId]);
   useEffect(() => () => { stream?.getTracks().forEach(track => track.stop()); }, [stream]);
@@ -83,13 +119,13 @@ export function SignageSharing({ channel, outputId }: { channel: DeviceChannel |
     try {
       if (!navigator.mediaDevices?.getDisplayMedia) throw new Error("このブラウザーは画面共有に対応していません。画像プレビューを使用します。");
       const next = await navigator.mediaDevices.getDisplayMedia({ video: { frameRate: { ideal: 10, max: 15 } }, audio: false });
-      next.getVideoTracks()[0].onended = () => { setStream(null); void channel?.send({ type: "rtc-ended" }).catch(() => {}); };
+      next.getVideoTracks()[0].onended = () => setStream(null);
       setStream(next); setError("");
     } catch (error) { setError(err(error)); }
   }
   return <aside className="signage-sharing" data-preview-ignore>
     <button type="button" disabled={!channel} onClick={() => {
-      if (stream) { stream.getTracks().forEach(track => track.stop()); setStream(null); void channel?.send({ type: "rtc-ended" }).catch(() => {}); }
+      if (stream) { stream.getTracks().forEach(track => track.stop()); setStream(null); }
       else void share();
     }}>{stream ? "画面共有を停止" : "映像で画面を共有"}</button>
     {error && <span role="status">{error}</span>}
@@ -99,50 +135,91 @@ export function SignageSharing({ channel, outputId }: { channel: DeviceChannel |
 export function LivePreview({ channel, online }: { channel: DeviceChannel | null; online: boolean }) {
   const [frame, setFrame] = useState<{ jpeg: string; at: string; output: string } | null>(null);
   const [remote, setRemote] = useState<MediaStream | null>(null);
+  const [lastResponse, setLastResponse] = useState(0);
   const [now, setNow] = useState(Date.now());
+  const [visible, setVisible] = useState(() => document.visibilityState !== "hidden");
   const [error, setError] = useState("");
   const video = useRef<HTMLVideoElement>(null);
   useEffect(() => { if (video.current) video.current.srcObject = remote; }, [remote, online]);
   useEffect(() => {
-    setFrame(null); setRemote(null); setError("");
-    if (!channel) return;
+    const changed = () => setVisible(document.visibilityState !== "hidden");
+    const hide = () => setVisible(false);
+    document.addEventListener("visibilitychange", changed);
+    window.addEventListener("pagehide", hide); window.addEventListener("pageshow", changed);
+    return () => { document.removeEventListener("visibilitychange", changed); window.removeEventListener("pagehide", hide); window.removeEventListener("pageshow", changed); };
+  }, []);
+  useEffect(() => { setFrame(null); setLastResponse(0); setError(""); }, [channel]);
+  useEffect(() => {
+    setRemote(null);
+    if (!channel || !online || !visible) return;
     const viewer = crypto.randomUUID();
     let alive = true, pc: RTCPeerConnection | null = null;
+    let mode: "image" | "video" = "image";
     let ice: RTCIceCandidateInit[] = [];
+    const watch = () => {
+      if (!alive) return;
+      void channel.send({ type: "watch", viewer, preview: mode }).catch(error => { if (alive) setError(err(error)); });
+      setNow(Date.now());
+    };
+    function setMode(next: "image" | "video") { if (mode !== next) { mode = next; watch(); } }
+    function closePeer() {
+      const current = pc; pc = null; ice = [];
+      if (current) { current.ontrack = null; current.onconnectionstatechange = null; current.onicecandidate = null; current.close(); }
+    }
     async function accept(description: RTCSessionDescriptionInit) {
-      pc?.close(); pc = new RTCPeerConnection({ iceServers: iceServers() });
-      const current = pc;
-      pc.onicecandidate = event => { if (event.candidate) void channel!.send({ type: "rtc-ice", viewer, from: "controller", candidate: event.candidate.toJSON() }).catch(() => {}); };
-      pc.ontrack = event => { if (alive) { setRemote(event.streams[0] ?? new MediaStream([event.track])); setError(""); } };
-      pc.onconnectionstatechange = () => {
-        if (alive && ["failed", "disconnected", "closed"].includes(current.connectionState)) {
-          setRemote(null); setError("映像の接続が途切れたため、画像プレビューで確認します。");
+      const queuedIce = ice;
+      closePeer(); ice = queuedIce; setMode("image");
+      const current = new RTCPeerConnection({ iceServers: iceServers() }); pc = current;
+      current.onicecandidate = event => { if (alive && event.candidate) void channel!.send({ type: "rtc-ice", viewer, from: "controller", candidate: event.candidate.toJSON() }).catch(() => {}); };
+      let receivedStream: MediaStream | null = null;
+      const connected = () => {
+        if (alive && pc === current && receivedStream && current.connectionState === "connected") {
+          setRemote(receivedStream); setError(""); setMode("video");
         }
       };
-      await pc.setRemoteDescription(description);
-      for (const candidate of ice) await pc.addIceCandidate(candidate); ice = [];
-      await pc.setLocalDescription(await pc.createAnswer());
-      await channel!.send({ type: "rtc-answer", viewer, description: pc.localDescription!.toJSON() });
+      current.ontrack = event => { receivedStream = event.streams[0] ?? new MediaStream([event.track]); connected(); };
+      current.onconnectionstatechange = () => {
+        if (!alive || pc !== current) return;
+        connected();
+        if (["failed", "disconnected", "closed"].includes(current.connectionState)) {
+          closePeer(); setRemote(null); setMode("image");
+          setError("映像の接続が途切れたため、画像プレビューで確認します。");
+        }
+      };
+      try {
+        await current.setRemoteDescription(description);
+        if (!alive || pc !== current) return;
+        for (const candidate of ice) await current.addIceCandidate(candidate); ice = [];
+        await current.setLocalDescription(await current.createAnswer());
+        if (alive && pc === current) await channel!.send({ type: "rtc-answer", viewer, description: current.localDescription!.toJSON() });
+      } catch (error) {
+        // An obsolete offer must never close a newer, successful connection.
+        if (alive && pc === current) { closePeer(); setRemote(null); setMode("image"); setError(err(error)); }
+      }
     }
     const off = channel.on(message => {
       if (message.type === "frame" && typeof message.jpeg === "string" && /^data:image\/jpeg;base64,[A-Za-z0-9+/=]+$/.test(message.jpeg) && message.jpeg.length < 200000 && typeof message.capturedAt === "string" && Number.isFinite(Date.parse(message.capturedAt))) {
         setFrame({ jpeg: message.jpeg, at: message.capturedAt, output: String(message.outputId ?? "primary") });
+        setLastResponse(Date.now()); setNow(Date.now()); setError("");
       }
-      if (message.type === "rtc-offer" && message.viewer === viewer && message.description) void accept(message.description as RTCSessionDescriptionInit).catch(error => { if (alive) { setRemote(null); setError(err(error)); } });
+      if (message.type === "preview-status" && typeof message.checkedAt === "string" && Number.isFinite(Date.parse(message.checkedAt))) {
+        setLastResponse(Date.now()); setNow(Date.now()); setError("");
+      }
+      if (message.type === "rtc-offer" && message.viewer === viewer && message.description) void accept(message.description as RTCSessionDescriptionInit).catch(error => { if (alive) setError(err(error)); });
       if (message.type === "rtc-ice" && message.viewer === viewer && message.from === "signage" && message.candidate) {
         if (pc?.remoteDescription) void pc.addIceCandidate(message.candidate as RTCIceCandidateInit).catch(() => {});
         else ice = [...ice, message.candidate as RTCIceCandidateInit].slice(-64);
       }
-      if (message.type === "rtc-ended") { pc?.close(); pc = null; setRemote(null); }
+      if (message.type === "rtc-ready") watch();
+      if (message.type === "rtc-ended") { closePeer(); setRemote(null); mode = "image"; watch(); }
     });
-    const watch = () => { void channel.send({ type: "watch", viewer }).catch(error => { if (alive) setError(err(error)); }); setNow(Date.now()); };
-    watch(); const timer = window.setInterval(watch, 5000);
-    return () => { alive = false; off(); window.clearInterval(timer); pc?.close(); void channel.send({ type: "unwatch", viewer }).catch(() => {}); };
-  }, [channel]);
-  const stale = !!frame && now - Date.parse(frame.at) > 12000;
+    watch(); const timer = window.setInterval(watch, PREVIEW_WATCH_INTERVAL_MS);
+    return () => { alive = false; off(); window.clearInterval(timer); closePeer(); void channel.send({ type: "unwatch", viewer }).catch(() => {}); };
+  }, [channel, online, visible]);
+  const stale = !!frame && now - lastResponse > PREVIEW_WATCH_TTL_MS;
   return <section className="cloud-preview" aria-label="Signageのライブ画面">
-    <header><h2>Signageのライブ画面</h2><span>{remote && online ? "映像で接続中" : frame && online && !stale ? "画像を更新中" : "画面の応答を待っています"}</span></header>
-    <div className="cloud-preview-stage">{remote && online ? <video ref={video} autoPlay playsInline muted aria-label="Signageの共有映像" /> : frame ? <img src={frame.jpeg} alt={`Signageが送信した画面（${frame.output}）`} style={{ opacity: stale || !online ? .45 : 1 }} /> : <p>Signageを開くと、実際の表示画像が約2秒間隔で届きます。<br />Signage側で「映像で画面を共有」を選ぶと、共有映像に切り替わります。</p>}</div>
+    <header><h2>Signageのライブ画面</h2><span>{!visible ? "画面確認を一時停止中" : remote && online ? "映像で接続中" : frame && online && !stale ? "画像を確認中（変化時に更新）" : "画面の応答を待っています"}</span></header>
+    <div className="cloud-preview-stage">{remote && online ? <video ref={video} autoPlay playsInline muted aria-label="Signageの共有映像" /> : frame ? <img src={frame.jpeg} alt={`Signageが送信した画面（${frame.output}）`} style={{ opacity: stale || !online ? .45 : 1 }} /> : <p>この画面を表示している間、Signageの表示を約5秒間隔で確認し、変化があれば画像を更新します。<br />Signage側で「映像で画面を共有」を選ぶと、共有映像に切り替わります。</p>}</div>
     <footer>{frame && <>画像取得: {new Date(frame.at).toLocaleTimeString("ja-JP")} · 出力: {frame.output}{stale || !online ? " · 接続が切れています（最終画像）" : ""}<br /></>}
       {error || "画像はSignageのブラウザーで描画した内容です。映像共有では、共有するSignageタブを選択してください。"}</footer>
   </section>;

@@ -310,7 +310,7 @@ function App() {
           {(view === "home" || view === "live") && <div className={`controller-overview${view === "live" ? " live-expanded" : ""}`}>
             {view === "home" && <div className="workspace-shortcuts"><button type="button" className="workspace-card quick-card" onClick={() => setView("quick")}><span className="card-symbol" aria-hidden="true">≡</span><strong>クイック設定</strong><span>路線・乗り物・スクロール文<br />写真・動画・デバイス設定など</span><span className="card-arrow" aria-hidden="true">↗</span></button>
               <button type="button" className="workspace-card editor-card" onClick={() => setView("editor")}><span className="card-symbol" aria-hidden="true">⊞</span><strong>エディターで<br />細かく編集する</strong><span>パーツを置いて、画面をデザイン</span><span className="card-arrow" aria-hidden="true">↗</span></button></div>}
-            <section className="current-screen"><header><h2>今の様子<span>（画面共有）</span></h2><button type="button" onClick={() => setView(view === "live" ? "home" : "live")}>{view === "live" ? "一覧に戻る" : "大きく表示"}</button></header><LivePreview key={activeId} channel={channel} online={online && connected} />
+            <section className="current-screen"><header><h2>今の様子<span>（画面共有）</span></h2><button type="button" onClick={() => setView(view === "live" ? "home" : "live")}>{view === "live" ? "一覧に戻る" : "大きく表示"}</button></header><LivePreview key={activeId} channel={channelDeviceId === activeId && connected ? channel : null} online={online && connected} />
               <p className="screen-response">{active.last_seen_at ? `最終応答 ${time(active.last_seen_at)}` : "Signageの接続を待っています"}</p></section>
           </div>}
           {(view === "quick" || view === "editor") && <form onSubmit={save}>
