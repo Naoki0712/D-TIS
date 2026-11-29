@@ -70,7 +70,7 @@ test("static Pages applications apply, paint, commit, requery, and relay the act
   test.setTimeout(180000);
   const browserErrors: string[] = [];
   const joins: boolean[] = [];
-  const broadcasts: { source: string; type: string; viewer?: string; bytes: number }[] = [];
+  const broadcasts: { source: string; type: string; viewer?: string; bytes: number; at: number }[] = [];
   const sockets = new Set<{ ws: WebSocketRoute; topics: Set<string> }>();
   const commits: { source: string; action: string; rendered: string; paused: boolean }[] = [];
   let controllerReadsAfterCommit = 0;
@@ -144,7 +144,7 @@ test("static Pages applications apply, paint, commit, requery, and relay the act
         if (message.event === "phx_leave") { client.topics.delete(message.topic); reply(); return; }
         if (message.event === "broadcast") {
           const payload = message.payload.payload;
-          broadcasts.push({ source, type: payload.type, viewer: payload.viewer, bytes: Buffer.byteLength(JSON.stringify(payload)) });
+          broadcasts.push({ source, type: payload.type, viewer: payload.viewer, bytes: Buffer.byteLength(JSON.stringify(payload)), at: performance.now() });
           reply();
           for (const other of sockets) if (other !== client && other.topics.has(message.topic)) {
             other.ws.send(JSON.stringify([null, null, message.topic, "broadcast", { type: "broadcast", ...message.payload }]));
@@ -276,6 +276,14 @@ test("static Pages applications apply, paint, commit, requery, and relay the act
     expect(previewMessages("frame")).toBe(editorFrames);
     await controller.getByRole("button", { name: "トップ", exact: true }).click();
     await expect.poll(() => previewMessages("frame"), { timeout: 12000 }).toBeGreaterThan(editorFrames);
+    // Restarting the publisher effect must not reset its five-second budget.
+    // Stop immediately after starting, before video negotiation can settle.
+    const beforeStreamRestart = previewMessages("frame");
+    await signage.getByRole("button", { name: "映像で画面を共有" }).click();
+    await signage.getByRole("button", { name: "画面共有を停止" }).click();
+    await expect.poll(() => previewMessages("frame"), { timeout: 15000 }).toBeGreaterThan(beforeStreamRestart);
+    const restartFrames = broadcasts.filter(message => message.type === "frame");
+    expect(restartFrames.at(-1)!.at - restartFrames.at(-2)!.at).toBeGreaterThanOrEqual(5000);
     await signage.getByRole("button", { name: "映像で画面を共有" }).click();
     const sharedVideo = controller.getByLabel("Signageの共有映像");
     await expect(sharedVideo).toBeVisible({ timeout: 15000 });
@@ -289,10 +297,13 @@ test("static Pages applications apply, paint, commit, requery, and relay the act
     await expect(sharedVideo).toHaveCount(0);
     await expect(controller.getByRole("img", { name: /Signageが送信した画面/ })).toBeVisible();
     const frames = broadcasts.filter(message => message.type === "frame"), statuses = broadcasts.filter(message => message.type === "preview-status");
+    const frameIntervals = frames.slice(1).map((message, index) => Math.round(message.at - frames[index].at));
+    expect(frameIntervals.every(interval => interval >= 5000), JSON.stringify(frameIntervals)).toBe(true);
     expect(frames.every(message => message.bytes < 66000)).toBe(true);
     await test.info().attach("live-preview-traffic", { contentType: "application/json", body: JSON.stringify({
       frameCount: frames.length, maxFrameBytes: Math.max(...frames.map(message => message.bytes)),
       meanFrameBytes: Math.round(frames.reduce((total, message) => total + message.bytes, 0) / frames.length),
+      frameIntervals,
       maxStatusBytes: Math.max(...statuses.map(message => message.bytes)),
       stoppedFrameWindows: ["hidden", "quick", "editor", "WebRTC"],
     }, null, 2) });

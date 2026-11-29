@@ -10,6 +10,31 @@ export const PREVIEW_MAX_VIEWERS = 8;
 
 export type PreviewMode = "image" | "video";
 
+/** Keep one budget across effect restarts. Times use the monotonic performance clock. */
+export class PreviewCadence {
+  private capturing = false;
+  private captureAfter = 0;
+  private sendAfter = 0;
+
+  beginCapture(now: number): boolean {
+    if (this.capturing || now < this.captureAfter || now < this.sendAfter) return false;
+    this.capturing = true;
+    return true;
+  }
+
+  /** Reserve before awaiting transport; even a lost acknowledgement consumes the slot. */
+  reserveSend(now: number): boolean {
+    if (now < this.sendAfter) return false;
+    this.sendAfter = now + PREVIEW_FRAME_INTERVAL_MS;
+    return true;
+  }
+
+  finishCapture(now: number): void {
+    this.capturing = false;
+    this.captureAfter = now + PREVIEW_FRAME_INTERVAL_MS;
+  }
+}
+
 /** Fit landscape and portrait screens inside the same budget without stretching. */
 export function previewDimensions(width: number, height: number): { width: number; height: number } {
   if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) {

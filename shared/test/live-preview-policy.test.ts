@@ -1,7 +1,40 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { PreviewDemand, previewDimensions, PREVIEW_WATCH_TTL_MS, PREVIEW_MAX_VIEWERS,
+import { PreviewCadence, PreviewDemand, previewDimensions, PREVIEW_WATCH_TTL_MS, PREVIEW_MAX_VIEWERS,
   PREVIEW_FRAME_INTERVAL_MS, PREVIEW_MAX_JPEG_LENGTH } from "../live-preview-policy";
+
+test("effect restarts and repeated watches cannot bypass an in-flight capture or its cooldown", () => {
+  const cadence = new PreviewCadence();
+  assert.equal(cadence.beginCapture(0), true);
+  assert.equal(cadence.reserveSend(100), true);
+  // A replacement effect shares the same lock, including during a slow send.
+  assert.equal(cadence.beginCapture(6000), false);
+  cadence.finishCapture(6000);
+  assert.equal(cadence.beginCapture(10999), false);
+  assert.equal(cadence.beginCapture(11000), true);
+});
+
+test("the send boundary retains its budget on retries and does not depend on wall-clock dates", () => {
+  const cadence = new PreviewCadence();
+  assert.equal(cadence.reserveSend(0), true);
+  assert.equal(cadence.reserveSend(1000), false);
+  assert.equal(cadence.reserveSend(3000), false);
+  assert.equal(cadence.reserveSend(4999), false);
+  assert.equal(cadence.reserveSend(5000), true);
+  assert.equal(cadence.reserveSend(6000), false);
+  assert.equal(cadence.reserveSend(10000), true);
+});
+
+test("cancelled captures release the lock without opening an immediate retry loop", () => {
+  const cadence = new PreviewCadence();
+  assert.equal(cadence.beginCapture(0), true);
+  cadence.finishCapture(400);
+  assert.equal(cadence.beginCapture(5399), false);
+  assert.equal(cadence.beginCapture(5400), true);
+  assert.equal(cadence.reserveSend(5500), true);
+  cadence.finishCapture(5600);
+  assert.equal(cadence.beginCapture(10600), true);
+});
 
 test("no viewers means no image demand, including at time zero", () => {
   const demand = new PreviewDemand();

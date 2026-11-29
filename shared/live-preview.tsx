@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { toJpeg } from "html-to-image";
 import { previewFontCss } from "./preview-fonts";
-import { PreviewDemand, previewDimensions, PREVIEW_FRAME_INTERVAL_MS, PREVIEW_JPEG_QUALITY,
+import { PreviewCadence, PreviewDemand, previewDimensions, PREVIEW_JPEG_QUALITY,
   PREVIEW_MAX_JPEG_LENGTH, PREVIEW_WATCH_INTERVAL_MS, PREVIEW_WATCH_TTL_MS } from "./live-preview-policy";
 import type { DeviceChannel } from "./cloud";
 
@@ -18,10 +18,12 @@ const err = (error: unknown) => error instanceof Error ? error.message : String(
 export function SignageSharing({ channel, outputId }: { channel: DeviceChannel | null; outputId?: string }) {
   const [stream, setStream] = useState<MediaStream | null>(null);
   const [error, setError] = useState("");
+  // Stream/output/channel changes must not create an independent capture/send budget.
+  // An old asynchronous capture keeps the lock until it actually finishes.
+  const cadence = useRef(new PreviewCadence()).current;
   useEffect(() => {
     if (!channel) return;
-    let alive = true, captureBusy = false;
-    let lastCapture: number | null = null, lastJpeg = "";
+    let alive = true, lastJpeg = "";
     const demand = new PreviewDemand();
     const peers = new Map<string, RTCPeerConnection>();
     const pendingIce = new Map<string, RTCIceCandidateInit[]>();
@@ -69,10 +71,10 @@ export function SignageSharing({ channel, outputId }: { channel: DeviceChannel |
     const timer = window.setInterval(() => {
       const now = Date.now(), viewers = new Set(demand.activeViewers(now));
       for (const viewer of peers.keys()) if (!viewers.has(viewer)) closePeer(viewer);
-      if (captureBusy || !demand.hasImageViewers(now) || lastCapture !== null && now - lastCapture < PREVIEW_FRAME_INTERVAL_MS) return;
+      if (!demand.hasImageViewers(now)) return;
       const element = document.querySelector<HTMLElement>(".signage");
       if (!element || !element.scrollWidth || !element.scrollHeight) return;
-      captureBusy = true; lastCapture = now;
+      if (!cadence.beginCapture(performance.now())) return;
       const requestVersion = demand.frameRequestVersion(now);
       void (async () => {
         try {
@@ -94,6 +96,9 @@ export function SignageSharing({ channel, outputId }: { channel: DeviceChannel |
             setError("画像が大きいためプレビューを送信できません。映像での画面共有を使用してください。"); return;
           }
           const checkedAt = new Date().toISOString();
+          // Enforce the budget at the send boundary too, independently of timers,
+          // watch messages and asynchronous rendering duration.
+          if (!cadence.reserveSend(performance.now())) return;
           if (jpeg !== lastJpeg || demand.needsInitialFrame()) {
             await channel.send({ type: "frame", jpeg, capturedAt: checkedAt, outputId: outputId ?? "primary", width: element.scrollWidth, height: element.scrollHeight });
             if (!alive) return;
@@ -104,7 +109,7 @@ export function SignageSharing({ channel, outputId }: { channel: DeviceChannel |
           }
           if (alive) setError("");
         } catch (error) { if (alive) setError(`画像プレビュー: ${err(error)}`); }
-        finally { captureBusy = false; lastCapture = Date.now(); }
+        finally { cadence.finishCapture(performance.now()); }
       })();
     }, 500);
     // Wake existing viewers after the local screen-sharing stream changes.
@@ -113,7 +118,7 @@ export function SignageSharing({ channel, outputId }: { channel: DeviceChannel |
       alive = false; off(); window.clearInterval(timer);
       for (const viewer of peers.keys()) closePeer(viewer);
     };
-  }, [channel, stream, outputId]);
+  }, [channel, stream, outputId, cadence]);
   useEffect(() => () => { stream?.getTracks().forEach(track => track.stop()); }, [stream]);
   async function share() {
     try {
