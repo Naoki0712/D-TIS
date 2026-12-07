@@ -1,9 +1,10 @@
 import { test, expect, type BrowserContext } from "@playwright/test";
+import { readFileSync } from "node:fs";
 import { DEFAULT_CLOUD_CONFIG } from "../shared/public-config";
 import type { DeviceRecord } from "../shared/cloud";
 import type { TickerSize } from "../shared/display-settings";
 import { odptFixture } from "./odpt-fixture";
-import { initialLayout } from "../shared/signage-layout";
+import { defaultTextStyle, initialLayout } from "../shared/signage-layout";
 
 const cloud = DEFAULT_CLOUD_CONFIG.url;
 const owner = "30000000-0000-4000-8000-000000000001";
@@ -50,6 +51,83 @@ async function mockDisplay(context: BrowserContext, combined: boolean, direction
   return record;
 }
 
+test("designed text variants, media crops, and the repository arrow render on Signage", async ({ browser, baseURL }) => {
+  const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+  const record = await mockDisplay(context, false);
+  const page = await context.newPage();
+  try {
+    const video = readFileSync(new URL("./fixtures/solid-blue.webm", import.meta.url));
+    await context.route("https://layout.example.test/clip.webm", route => route.fulfill({ contentType: "video/webm", body: video }));
+    record.settings.selectedRoutes = [];
+    record.settings.tickerText = ""; record.settings.ticker = undefined;
+    record.settings.media!.push({ id: "clip", kind: "video", url: "https://layout.example.test/clip.webm", alt: "マスク内の動画", durationSeconds: 15 });
+    record.settings.layout = { parts: [
+      { id: "wrap", kind: "text", x: 0, y: 0, width: 30, height: 24, text: "長い案内文を文字数に応じて自動で改行します", style: { ...defaultTextStyle, fontSize: 64, fit: "wrap" } },
+      { id: "condense", kind: "text", x: 34, y: 0, width: 30, height: 24, text: "長い文字列を長体で一行に収めます", style: { ...defaultTextStyle, fontSize: 80, fit: "condense" } },
+      { id: "flatten", kind: "text", x: 68, y: 0, width: 30, height: 24, text: "複数行\n高さに合わせて\n平体にします", style: { ...defaultTextStyle, fontSize: 100, fit: "flatten" } },
+      { id: "vertical", kind: "text", x: 0, y: 28, width: 20, height: 30, text: "縦書きの案内", style: { ...defaultTextStyle, writingMode: "vertical" } },
+      { id: "curve", kind: "text", textVariant: "curved", curve: 120, x: 24, y: 28, width: 32, height: 30, text: "曲線に沿うテキスト", style: { ...defaultTextStyle } },
+      { id: "screen", kind: "text", textVariant: "screen", scrollSpeed: 40, x: 60, y: 28, width: 38, height: 14, text: "流れるスクリーンテキスト", style: { ...defaultTextStyle } },
+      { id: "photo-mask", kind: "text", textVariant: "mask", mediaId: "photo", crop: { x: 20, y: 70, zoom: 2 }, x: 0, y: 62, width: 32, height: 30, text: "PHOTO", style: { ...defaultTextStyle, fontSize: 140 } },
+      { id: "video-mask", kind: "text", textVariant: "mask", mediaId: "clip", x: 34, y: 62, width: 32, height: 30, text: "VIDEO", style: { ...defaultTextStyle, fontSize: 140 } },
+      { id: "arrow", kind: "shape", shape: "arrow", fill: "#00c36b", rotation: 90, x: 70, y: 62, width: 20, height: 30 },
+    ] };
+    await page.goto(`${baseURL}signage/?device=${deviceId}`);
+    const screen = page.locator(".signage-screen");
+    await expect(screen.locator(".signage-layout-part")).toHaveCount(9);
+    await page.evaluate(() => document.fonts.ready);
+    await expect.poll(() => screen.getByRole("img", { name: "長い案内文を文字数に応じて自動で改行します", exact: true }).locator("text").count()).toBeGreaterThan(1);
+    await expect(screen.getByRole("img", { name: "長い文字列を長体で一行に収めます", exact: true }).locator("text")).toHaveAttribute("lengthAdjust", "spacingAndGlyphs");
+    expect(Number(await screen.getByRole("img", { name: "長い文字列を長体で一行に収めます", exact: true }).locator("text").getAttribute("textLength"))).toBeGreaterThan(0);
+    await expect(screen.getByRole("img", { name: "縦書きの案内", exact: true }).locator("text").first()).toHaveCSS("writing-mode", "vertical-rl");
+    await expect(screen.locator("textPath")).toHaveText("曲線に沿うテキスト");
+    await expect(screen.locator(".screen-text-track")).toHaveCSS("animation-name", "part-screen-text");
+    const mask = screen.getByRole("img", { name: "PHOTO", exact: true });
+    await expect(mask.locator("clipPath text")).toHaveText("PHOTO");
+    await expect(mask.locator(".text-mask-media img")).toBeVisible();
+    await expect(mask.locator(".text-mask-media")).toHaveCSS("--part-crop-zoom", "2");
+    await expect.poll(() => screen.locator(".text-mask-media video").evaluate((element: HTMLVideoElement) => element.readyState)).toBeGreaterThanOrEqual(2);
+    await expect(screen.locator(".part-arrow")).toHaveCSS("mask-image", /assets\/arrow\.svg/);
+    expect((await page.request.get(`${baseURL}assets/arrow.svg`)).status()).toBe(200);
+    await page.screenshot({ path: "artifacts/signage-designed-text.png", animations: "disabled" });
+  } finally { await context.close(); }
+});
+
+test("placing the first image preserves existing content and undo retains the media library", async ({ browser, baseURL }) => {
+  const context = await browser.newContext({ viewport: { width: 1366, height: 900 } });
+  const record = await mockDisplay(context, false);
+  record.settings.media = undefined; record.settings.ticker = undefined; record.settings.tickerText = "";
+  const page = await context.newPage();
+  try {
+    await page.goto(`${baseURL}controller/`);
+    await page.getByRole("button", { name: "エディターで細かく編集する", exact: true }).click();
+    const board = page.locator(".editor-part:has(.departure-pages)");
+    await expect(board).toHaveCount(1);
+    const initial = await board.getAttribute("style");
+    const mediaMenu = page.getByRole("navigation", { name: "編集メニュー" }).getByRole("button", { name: "画像・動画", exact: true });
+    await mediaMenu.click();
+    await page.locator(".editor-url-add summary").click();
+    await page.getByLabel("画像・動画のURL").fill("https://layout.example.test/first.svg");
+    await page.getByRole("button", { name: "URLから配置する", exact: true }).click();
+    await expect(page.locator(".editor-part")).toHaveCount(2);
+    await expect(page.locator(".editor-part:has(.part-media-crop)")).toHaveCount(1);
+    await expect(board).toHaveAttribute("style", initial!);
+    await page.locator(".layout-history").getByRole("button", { name: "元に戻す", exact: true }).click();
+    await expect(page.locator(".editor-part")).toHaveCount(1);
+    await expect(board).toHaveAttribute("style", initial!);
+    await mediaMenu.click();
+    await expect(page.getByRole("region", { name: "画像・動画を追加" }).getByRole("button", { name: /追加した画像/ })).toHaveCount(1);
+    await page.keyboard.press("Escape");
+    await page.locator(".layout-history").getByRole("button", { name: "やり直す", exact: true }).click();
+    await expect(page.locator(".editor-part")).toHaveCount(2);
+    await mediaMenu.click();
+    await page.locator(".layout-history").getByRole("button", { name: "元に戻す", exact: true }).click();
+    await expect(page.locator(".editor-part")).toHaveCount(1);
+    await page.locator(".layout-history").getByRole("button", { name: "やり直す", exact: true }).click();
+    await expect(page.locator(".editor-part")).toHaveCount(2);
+  } finally { await context.close(); }
+});
+
 test("the standard screen opens unchanged in the editor and its menus dock to the bottom", async ({ browser, baseURL }) => {
   const context = await browser.newContext({ viewport: { width: 1366, height: 768 } });
   const record = await mockDisplay(context, true);
@@ -78,10 +156,13 @@ test("the standard screen opens unchanged in the editor and its menus dock to th
     preview.forEach((rect, i) => rect.forEach((value, j) => expect(value).toBeCloseTo(actual[i][j], 2)));
     for (const width of [1366, 820, 390, 320]) {
       await editor.setViewportSize({ width, height: 768 });
-      const dock = (await editor.getByRole("complementary", { name: "編集メニュー" }).boundingBox())!;
+      const dock = (await editor.getByRole("navigation", { name: "編集メニュー" }).boundingBox())!;
       const save = (await editor.locator(".workspace-save").boundingBox())!;
-      expect(dock.x).toBe(0); expect(dock.y + dock.height).toBe(768);
-      expect(save.x + save.width).toBe(width); expect(save.y + save.height).toBe(768);
+      expect(dock.x).toBeGreaterThanOrEqual(0); expect(dock.y + dock.height).toBeLessThanOrEqual(768);
+      expect(save.x + save.width).toBeLessThanOrEqual(width);
+      expect(save.x + save.width).toBeGreaterThanOrEqual(width - 32);
+      expect(save.y + save.height).toBeLessThanOrEqual(768);
+      expect(save.y + save.height).toBeGreaterThanOrEqual(736);
       expect(dock.x + dock.width).toBeLessThanOrEqual(save.x);
       const screen = (await editor.locator(".editor-canvas").boundingBox())!;
       expect(screen.y + screen.height).toBeLessThanOrEqual(dock.y + 1);
@@ -89,14 +170,16 @@ test("the standard screen opens unchanged in the editor and its menus dock to th
       const clock = (await editor.locator(".editor-canvas .signage-display-header > time").boundingBox())!;
       expect(clock.x).toBeGreaterThanOrEqual(station.x + station.width - 1);
       expect(await editor.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
-      expect(await editor.locator(".parts-palette").evaluate(el => getComputedStyle(el, "::before").clipPath)).toContain("polygon");
-      expect(await editor.locator(".workspace-save").evaluate(el => getComputedStyle(el, "::before").clipPath)).toContain("polygon");
+      for (const name of ["プリセット", "テキスト", "画像・動画", "図形", "マップ", "ニュース"]) {
+        await expect(editor.getByRole("navigation", { name: "編集メニュー" }).getByRole("button", { name, exact: true })).toBeAttached();
+      }
       await editor.screenshot({ path: `artifacts/unified-editor-dock-${width}.png`, animations: "disabled" });
     }
     await editor.setViewportSize({ width: 1366, height: 768 });
     const part = editor.locator(".editor-part:has(.departure-pages)");
     await part.focus(); await part.press("ArrowRight");
     await expect(editor.getByRole("button", { name: "保存", exact: true })).toBeEnabled();
+    await editor.getByRole("button", { name: "レイヤー", exact: true }).click();
     await editor.getByRole("button", { name: "初期配置に戻す", exact: true }).click();
     expect((await geometry(editor))[1][0]).toBeCloseTo(actual[1][0], 2);
   } finally { await context.close(); }

@@ -1,8 +1,10 @@
+import { openQuickSettings, showControllerHome } from "./controller-navigation";
 import { test, expect, webkit, type BrowserContext, type WebSocketRoute } from "@playwright/test";
 import { existsSync } from "node:fs";
 import { DEFAULT_CLOUD_CONFIG } from "../shared/public-config";
 import { odptFixture } from "./odpt-fixture";
 import type { DeviceRecord } from "../shared/cloud";
+import { effectiveDisplaySettings } from "../shared/display-settings";
 
 const url = DEFAULT_CLOUD_CONFIG.url, owner = "10000000-0000-4000-8000-000000000001";
 const user = { id: owner, aud: "authenticated", role: "authenticated", email: "studio@example.test", email_confirmed_at: new Date().toISOString(), app_metadata: {}, user_metadata: {} };
@@ -88,6 +90,146 @@ function backend() {
   return { rows, uploads, applied, registrations, deletions, faults, attach };
 }
 
+test("Controller home controls independently toggle output power and screen visibility", async ({ browser, baseURL }) => {
+  const api = backend(), context = await browser.newContext({ viewport: { width: 1366, height: 768 } });
+  const id = "10000000-0000-4000-8000-000000000010";
+  api.rows.set(id, { id, owner_id: owner, name: "表示操作", revision: 0, refresh_version: 0, display_enabled: true,
+    last_seen_at: new Date().toISOString(), updated_at: new Date().toISOString(),
+    settings: { facilityName: "", directionDisplayMode: "separate", selectedRoutes: [], tickerText: "", updatedAt: "",
+      devices: [{ id: "primary", code: "LCD-01", name: "表示操作", type: "lcd", enabled: true }] } });
+  await api.attach(context);
+  const signage = await context.newPage(), controller = await context.newPage();
+  try {
+    await signage.goto(`${baseURL}signage/?device=${id}`);
+    await controller.goto(`${baseURL}controller/`);
+    await expect(controller.getByRole("img", { name: /Signageが送信した画面/ })).toBeVisible({ timeout: 15000 });
+    const previewFrame = (await controller.locator(".cloud-preview-stage").boundingBox())!;
+    expect(previewFrame.width / previewFrame.height).toBeCloseTo(16 / 9, 2);
+    await expect(controller.getByRole("navigation", { name: "現在のページ" })).toHaveCount(0);
+    await expect(controller.getByRole("button", { name: "クイック設定", exact: true })).toHaveCount(0);
+    const powerOff = controller.getByRole("button", { name: /電源を切る/ });
+    await expect(powerOff).toBeEnabled();
+    await powerOff.click();
+    await expect.poll(() => api.rows.get(id)?.revision).toBe(1);
+    expect(api.rows.get(id)?.settings.devices[0].enabled).toBe(false);
+    expect(api.rows.get(id)?.display_enabled).toBe(true);
+    await expect(signage.getByRole("heading", { name: "表示を停止しています" })).toBeVisible();
+    await controller.getByRole("button", { name: "画面を非表示", exact: true }).click();
+    await expect.poll(() => api.rows.get(id)?.revision).toBe(2);
+    expect(api.rows.get(id)?.settings.devices[0].enabled).toBe(false);
+    expect(api.rows.get(id)?.display_enabled).toBe(false);
+    await controller.getByRole("button", { name: /電源を入れる/ }).click();
+    await expect.poll(() => api.rows.get(id)?.revision).toBe(3);
+    expect(api.rows.get(id)?.display_enabled).toBe(false);
+    expect(api.rows.get(id)?.settings.devices[0].enabled).toBe(true);
+    await controller.getByRole("button", { name: "画面を表示", exact: true }).click();
+    await expect.poll(() => api.rows.get(id)?.revision).toBe(4);
+    expect(api.rows.get(id)?.display_enabled).toBe(true);
+    await expect(signage.getByRole("heading", { name: "表示する路線を追加してください" })).toBeVisible();
+    for (const width of [1366, 390, 320]) {
+      await controller.setViewportSize({ width, height: 768 });
+      expect(await controller.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+      await expect(controller.getByRole("button", { name: "エディターで細かく編集する", exact: true })).toBeVisible();
+      await controller.screenshot({ path: `artifacts/controller-home-controls-${width}.png`, animations: "disabled" });
+    }
+  } finally { await context.close(); }
+});
+
+test("editor libraries persist text variants, vertical fitting, cropping, and arrow styling", async ({ browser, baseURL }) => {
+  const api = backend(), context = await browser.newContext({ viewport: { width: 1440, height: 1000 } });
+  const id = "10000000-0000-4000-8000-000000000011";
+  api.rows.set(id, { id, owner_id: owner, name: "コンテンツ編集", revision: 0, refresh_version: 0, display_enabled: true,
+    last_seen_at: new Date().toISOString(), updated_at: new Date().toISOString(),
+    settings: { facilityName: "", directionDisplayMode: "separate", selectedRoutes: [], tickerText: "", updatedAt: "", layout: { parts: [] },
+      media: [{ id: "photo", kind: "image", url: "https://assets.example.test/photo.png", alt: "配置する写真", durationSeconds: 15 }],
+      devices: [{ id: "primary", code: "LCD-01", name: "コンテンツ編集", type: "lcd", enabled: true }] } });
+  await api.attach(context);
+  const controller = await context.newPage(), signage = await context.newPage();
+  const errors: string[] = []; controller.on("pageerror", error => errors.push(error.message)); signage.on("pageerror", error => errors.push(error.message));
+  try {
+    await signage.goto(`${baseURL}signage/?device=${id}`);
+    await controller.goto(`${baseURL}controller/`);
+    await controller.getByRole("button", { name: "エディターで細かく編集する", exact: true }).click();
+    const library = controller.getByRole("navigation", { name: "編集メニュー" });
+    const inspector = controller.getByRole("region", { name: "選択したパーツの編集" });
+    async function textCard(name: string) {
+      await library.getByRole("button", { name: "テキスト", exact: true }).click();
+      await controller.getByRole("button", { name: new RegExp(name) }).click();
+    }
+    await textCard("通常のテキスト");
+    await inspector.getByLabel("テキスト", { exact: true }).fill("縦書きで収まる長いご案内");
+    await inspector.getByLabel("文字サイズ", { exact: true }).fill("96");
+    await inspector.getByLabel("文字の方向").selectOption("vertical");
+    await inspector.getByLabel("文字が枠に収まらないとき").selectOption("condense");
+    await textCard("湾曲テキスト");
+    await inspector.getByLabel("テキスト", { exact: true }).fill("湾曲する案内");
+    await inspector.getByLabel("湾曲の角度（°）").press("Home");
+    await textCard("スクリーンテキスト");
+    await inspector.getByLabel("テキスト", { exact: true }).fill("独立して流れるお知らせ");
+    await inspector.getByLabel("スクロール速度").press("End");
+    await textCard("クリッピングマスク");
+    await inspector.getByLabel("テキスト", { exact: true }).fill("PHOTO");
+    await inspector.getByLabel("文字の中に表示する画像・動画").selectOption("photo");
+    await inspector.getByLabel("左右の位置").press("Home");
+    await inspector.getByLabel("上下の位置").press("End");
+    await inspector.getByLabel("拡大率").press("End");
+    await library.getByRole("button", { name: "画像・動画", exact: true }).click();
+    await controller.getByRole("button", { name: /配置する写真/ }).click();
+    await inspector.getByLabel("左右の位置").press("End");
+    await inspector.getByLabel("拡大率").press("End");
+    await library.getByRole("button", { name: "図形", exact: true }).click();
+    await controller.getByRole("button", { name: "矢印", exact: true }).click();
+    await inspector.getByLabel("塗りの色").fill("#00c36b");
+    await inspector.getByText("位置と大きさ", { exact: true }).click();
+    await inspector.getByLabel("回転（°）").fill("45");
+    await controller.getByRole("button", { name: "保存", exact: true }).click();
+    await expect.poll(() => api.rows.get(id)?.revision).toBe(1);
+    const saved = effectiveDisplaySettings(api.rows.get(id)!.settings).layout!.parts;
+    expect(saved).toHaveLength(6);
+    expect(saved.find(part => part.textVariant === "plain")).toMatchObject({ text: "縦書きで収まる長いご案内", style: { fontSize: 96, writingMode: "vertical", fit: "condense" } });
+    expect(saved.find(part => part.textVariant === "curved")).toMatchObject({ curve: -180 });
+    expect(saved.find(part => part.textVariant === "screen")).toMatchObject({ scrollSpeed: 120 });
+    expect(saved.find(part => part.textVariant === "mask")).toMatchObject({ mediaId: "photo", crop: { x: 0, y: 100, zoom: 5 } });
+    expect(saved.find(part => part.kind === "media")).toMatchObject({ mediaId: "photo", crop: { x: 100, y: 50, zoom: 5 } });
+    expect(saved.find(part => part.shape === "arrow")).toMatchObject({ fill: "#00c36b", rotation: 45 });
+    await expect(signage.locator(".signage-layout-part")).toHaveCount(6);
+    await expect(signage.locator(".part-arrow")).toHaveCSS("background-color", "rgb(0, 195, 107)");
+    await expect(signage.locator(".text-mask-media")).toHaveCSS("--part-crop-zoom", "5");
+    await controller.reload();
+    await controller.getByRole("button", { name: "エディターで細かく編集する", exact: true }).click();
+    await expect(controller.locator(".editor-part")).toHaveCount(6);
+    await expect(controller.getByRole("button", { name: "保存", exact: true })).toBeDisabled();
+    await library.getByRole("button", { name: "図形", exact: true }).click();
+    await controller.getByRole("button", { name: "三角形", exact: true }).click();
+    await expect(controller.locator(".editor-part")).toHaveCount(7);
+    await openQuickSettings(controller);
+    await controller.getByRole("region", { name: "デバイス設定" }).getByLabel("デバイス名", { exact: true }).fill("変更した名前");
+    await controller.getByLabel("画面下部のスクロール文面").fill("元に戻しても残るお知らせ");
+    await controller.getByRole("button", { name: "＋ 路線を追加する" }).click();
+    const routes = controller.getByRole("dialog", { name: "路線を追加", exact: true });
+    await routes.getByLabel("1. 駅・停留所を検索").fill("浅草");
+    await routes.getByLabel("駅・停留所の候補").getByRole("button", { name: /浅草/ }).click();
+    await routes.getByLabel("路線の候補").getByRole("button", { name: "銀座線", exact: true }).click();
+    await routes.getByRole("button", { name: "追加する", exact: true }).click();
+    await controller.keyboard.press("Escape");
+    await expect(controller.getByRole("button", { name: "クイック設定", exact: true })).toHaveAttribute("aria-expanded", "false");
+    await controller.locator(".layout-history").getByRole("button", { name: "元に戻す", exact: true }).click();
+    await expect(controller.locator(".editor-part")).toHaveCount(6);
+    await openQuickSettings(controller);
+    await expect(controller.getByRole("region", { name: "デバイス設定" }).getByLabel("デバイス名", { exact: true })).toHaveValue("変更した名前");
+    await expect(controller.getByLabel("画面下部のスクロール文面")).toHaveText("元に戻しても残るお知らせ");
+    await expect(controller.getByLabel("登録した路線").locator(".route-card")).toHaveCount(1);
+    await controller.getByRole("button", { name: "保存", exact: true }).click();
+    await expect.poll(() => api.rows.get(id)?.revision).toBe(2);
+    expect(api.rows.get(id)?.settings.devices[0].name).toBe("変更した名前");
+    const afterUndo = effectiveDisplaySettings(api.rows.get(id)!.settings);
+    expect(afterUndo.layout?.parts).toHaveLength(6);
+    expect(afterUndo.tickerText).toBe("元に戻しても残るお知らせ");
+    expect(afterUndo.selectedRoutes).toHaveLength(1);
+    expect(errors).toEqual([]);
+  } finally { await context.close(); }
+});
+
 test("one account controls independent Signages and persists fonts, GPS, media, and character styling", async ({ browser, baseURL }) => {
   test.setTimeout(90000);
   const api = backend(), context = await browser.newContext({ viewport: { width: 1024, height: 768 }, geolocation: { latitude: 35, longitude: 139 }, permissions: ["geolocation"] });
@@ -111,7 +253,7 @@ test("one account controls independent Signages and persists fonts, GPS, media, 
     await second.goto(b); await expect(second.getByRole("heading", { name: "表示する路線を追加してください" })).toBeVisible();
     await expect(controller.locator(".connection-notices")).toContainText("新しいSignageが接続しました", { timeout: 12000 });
     await controller.getByRole("button", { name: /入口.*接続中/ }).click();
-    await controller.getByRole("button", { name: /クイック設定/ }).click();
+    await openQuickSettings(controller);
     await expect(controller.getByLabel("施設名", { exact: true })).toHaveCount(0);
     await expect(controller.getByLabel("書体のプリセット")).toBeEnabled();
     await expect(controller.locator(".fleet-section")).toHaveCount(0);
@@ -143,7 +285,7 @@ test("one account controls independent Signages and persists fonts, GPS, media, 
     await ticker.press("Home"); await ticker.press("Shift+ArrowRight"); await ticker.press("Backspace");
     await expect(ticker).toHaveText("あ");
     await expect(ticker.locator("span")).toHaveCSS("color", "rgb(0, 0, 255)");
-    await controller.getByRole("button", { name: "元に戻す", exact: true }).click();
+    await controller.locator(".ticker-composer").getByRole("button", { name: "元に戻す", exact: true }).click();
     await expect(ticker).toHaveText("ああ");
     await controller.getByRole("button", { name: "文字の装飾をすべて解除", exact: true }).click();
     await ticker.fill("安全にお進みください");
@@ -160,9 +302,9 @@ test("one account controls independent Signages and persists fonts, GPS, media, 
     await ticker.pressSequentially("。", { delay: 20 });
     await expect(ticker).toHaveText("安全にお進みください。");
     await expect(controller.locator(".ticker-edit-preview .ticker-blink")).toHaveCount(1);
-    await controller.getByRole("button", { name: "元に戻す", exact: true }).click();
+    await controller.locator(".ticker-composer").getByRole("button", { name: "元に戻す", exact: true }).click();
     await expect(ticker).toHaveText("安全にお進みください");
-    await controller.getByRole("button", { name: "やり直す", exact: true }).click();
+    await controller.locator(".ticker-composer").getByRole("button", { name: "やり直す", exact: true }).click();
     await expect(ticker).toHaveText("安全にお進みください。");
     await controller.getByLabel("写真を追加", { exact: true }).setInputFiles({ name: "photo.png", mimeType: "image/png", buffer: png });
     await expect(controller.locator(".media-items article")).toHaveCount(1);
@@ -181,21 +323,26 @@ test("one account controls independent Signages and persists fonts, GPS, media, 
     await expect(first.locator(".app-facility")).toContainText("浅草");
     for (let repeat = 0; repeat < 4; repeat++) {
       await controller.getByRole("button", { name: /受付.*接続中/ }).click();
+      await openQuickSettings(controller);
       await expect(controller.locator(".route-card")).toHaveCount(0);
       await expect(controller.getByLabel("文字の大きさ", { exact: true })).toHaveValue("medium");
       await controller.getByRole("button", { name: /入口.*接続中/ }).click();
+      await openQuickSettings(controller);
       await expect(controller.locator(".route-card")).toHaveCount(1);
       await expect(controller.locator("dialog.route-dialog")).toHaveCount(2);
       await expect(controller.getByLabel("文字の大きさ", { exact: true })).toHaveValue("large");
     }
     await controller.getByRole("button", { name: /受付.*接続中/ }).click();
+    await openQuickSettings(controller);
     const menu = controller.getByRole("region", { name: "デバイス設定" });
     await expect(menu.getByLabel("操作するSignage")).toHaveCount(0);
     await menu.getByRole("button", { name: "表示を停止", exact: true }).click();
     await expect(second.getByRole("heading", { name: "表示を停止しています" })).toBeVisible();
     await expect(first.locator(".signage-media img")).toBeVisible();
     expect(api.applied).toEqual([aId, bId]);
-    const bounds = await menu.boundingBox(); expect(bounds!.width).toBeGreaterThan(900);
+    const bounds = await menu.boundingBox();
+    expect(bounds!.width).toBeGreaterThan(250);
+    expect(bounds!.x + bounds!.width).toBeLessThanOrEqual(1024);
     await controller.screenshot({ path: "artifacts/studio-ipad-settings.png" });
     await first.reload();
     await expect(controller.locator(".connection-notices")).toContainText("既存のSignageが再接続しました", { timeout: 12000 });
@@ -224,9 +371,9 @@ test("Controller grid edits, delayed times, suspension, and independent animatio
     await expect(signage.getByRole("heading", { name: "表示する路線を追加してください" })).toBeVisible();
     await expect(controller.locator(".equipment-controller")).toHaveCSS("background-color", "rgb(200, 200, 200)");
     await expect(controller.locator(".book-settings")).toHaveCount(0);
-    await expect(controller.getByRole("heading", { name: /今の様子/ })).toBeVisible();
+    await expect(controller.getByRole("region", { name: "Signageのライブ画面" })).toBeVisible();
     await controller.screenshot({ path: "artifacts/controller-home-desktop.png", fullPage: true, animations: "disabled" });
-    await controller.getByRole("button", { name: /クイック設定/ }).click();
+    await openQuickSettings(controller);
     await controller.getByRole("button", { name: "＋ 路線を追加する" }).click();
     const routes = controller.getByRole("dialog", { name: "路線を追加", exact: true });
     await routes.getByLabel("1. 駅・停留所を検索").fill("浅草");
@@ -247,22 +394,24 @@ test("Controller grid edits, delayed times, suspension, and independent animatio
     await expect(signage.locator(".departure-list")).toHaveAttribute("data-departure-animation", "slide");
     await expect(signage.locator(".departure-pages")).toHaveAttribute("data-page-transition", "zoom");
     await signage.screenshot({ path: "artifacts/signage-delayed.png", fullPage: true, animations: "disabled" });
-    await controller.getByRole("button", { name: "トップ", exact: true }).click();
+    await showControllerHome(controller);
     await controller.getByRole("button", { name: /エディターで/ }).click();
+    await controller.getByLabel("グリッド", { exact: true }).check();
     const canvas = controller.getByLabel("Signageの編集キャンバス");
     await expect(canvas.locator(".route-name h2")).toContainText("銀座線");
     await canvas.locator(".route-name h2").click();
     await controller.getByLabel("表示テキスト", { exact: true }).fill("東京メトロ銀座線");
     await controller.getByLabel("文字色", { exact: true }).fill("#b794ff");
     await expect(canvas.locator(".route-name h2")).toHaveCSS("color", "rgb(183, 148, 255)");
-    await controller.getByRole("button", { name: "＋ テキスト", exact: true }).click();
+    await controller.getByRole("navigation", { name: "編集メニュー" }).getByRole("button", { name: "テキスト", exact: true }).click();
+    await controller.getByRole("button", { name: /通常のテキスト/ }).click();
     await controller.getByLabel("テキスト", { exact: true }).fill("お乗り遅れにご注意ください");
     await controller.getByLabel("文字サイズ", { exact: true }).fill("64");
     await controller.getByLabel("点滅", { exact: true }).check();
     const position = controller.locator(".part-geometry");
     await position.getByText("位置と大きさ", { exact: true }).click();
     await position.getByLabel("左から（%）").fill("10"); await position.getByLabel("上から（%）").fill("60");
-    const part = canvas.locator(".editor-part.is-selected");
+    const part = canvas.locator(".editor-part:has(.designed-text)");
     await part.focus(); await part.press("ArrowRight");
     await expect(position.getByLabel("左から（%）")).toHaveValue("12");
     const before = (await part.boundingBox())!, bounds = (await canvas.boundingBox())!;
@@ -272,11 +421,15 @@ test("Controller grid edits, delayed times, suspension, and independent animatio
     const handle = (await part.getByLabel("パーツの大きさを変更").boundingBox())!;
     await controller.mouse.move(handle.x + 8, handle.y + 8); await controller.mouse.down();
     await controller.mouse.move(handle.x + 8 + bounds.width * .04, handle.y + 8, { steps: 4 }); await controller.mouse.up();
-    await expect(position.getByLabel("幅（%）")).toHaveValue("44");
+    await expect(position.getByLabel("幅（%）")).toHaveValue("50");
     await controller.locator(".layout-history").getByRole("button", { name: "元に戻す", exact: true }).click();
-    await expect(position.getByLabel("幅（%）")).toHaveValue("40");
+    await part.focus();
+    await position.getByText("位置と大きさ", { exact: true }).click();
+    await expect(position.getByLabel("幅（%）")).toHaveValue("46");
     await controller.locator(".layout-history").getByRole("button", { name: "やり直す", exact: true }).click();
-    await expect(position.getByLabel("幅（%）")).toHaveValue("44");
+    await part.focus();
+    await position.getByText("位置と大きさ", { exact: true }).click();
+    await expect(position.getByLabel("幅（%）")).toHaveValue("50");
     await controller.getByRole("button", { name: "複製", exact: true }).click();
     await expect(canvas.locator(".editor-part")).toHaveCount(4);
     await controller.getByRole("button", { name: "削除", exact: true }).click();
@@ -285,10 +438,10 @@ test("Controller grid edits, delayed times, suspension, and independent animatio
     await expect.poll(() => api.rows.get(id)?.revision).toBe(2);
     await expect(signage.locator(".signage-layout-part")).toHaveCount(3);
     await expect(signage.locator(".route-name h2")).toHaveText("東京メトロ銀座線");
-    await expect(signage.locator(".signage-part-text")).toHaveText("お乗り遅れにご注意ください");
-    await expect(signage.locator(".signage-part-text")).toHaveClass(/ticker-blink/);
+    await expect(signage.locator(".designed-text")).toHaveText("お乗り遅れにご注意ください");
+    await expect(signage.locator(".designed-text")).toHaveClass(/ticker-blink/);
     await expect(signage.locator(".rich-ticker")).toHaveCount(1);
-    await controller.locator(".palette-layers summary").click();
+    await controller.getByRole("button", { name: "レイヤー", exact: true }).click();
     await controller.locator(".part-layers button").last().click();
     await expect(controller.getByRole("region", { name: "選択したパーツの編集" })).toBeVisible();
     await controller.screenshot({ path: "artifacts/controller-editor-desktop.png", fullPage: true, animations: "disabled" });
@@ -308,8 +461,8 @@ test("Controller grid edits, delayed times, suspension, and independent animatio
       expect(metrics.lineTop).toBeLessThan(metrics.directionBottom);
       await controller.screenshot({ path: `artifacts/controller-editor-${width}.png`, fullPage: true, animations: "disabled" });
     }
-    await controller.getByRole("button", { name: "トップ", exact: true }).click();
-    await controller.getByRole("button", { name: /クイック設定/ }).click();
+    await showControllerHome(controller);
+    await openQuickSettings(controller);
     await controller.getByLabel("運行状況", { exact: true }).selectOption("suspended");
     await controller.getByLabel("運行案内文").fill("運転再開は未定です");
     await controller.getByRole("button", { name: "保存", exact: true }).click();
@@ -324,7 +477,7 @@ test("Controller grid edits, delayed times, suspension, and independent animatio
     await expect(signage.locator(".service-suspended,.service-message,time.departure-delayed")).toHaveCount(0);
     await expect(signage.locator(".departure-list article")).toHaveCount(1);
     await signage.emulateMedia({ reducedMotion: "reduce" });
-    await expect(signage.locator(".signage-part-text")).toHaveCSS("animation-name", "none");
+    await expect(signage.locator(".designed-text")).toHaveCSS("animation-name", "none");
     expect(errors).toEqual([]);
   } finally { await context.close(); }
 });
@@ -370,7 +523,7 @@ test("offline Signages can be removed with cancellation, permission failures, an
     const a = await add("残す端末"), b = await add("削除する端末");
     const preserved = structuredClone(api.rows.get(a));
     const shelf = page.getByRole("navigation", { name: "Signage一覧" });
-    await page.getByRole("button", { name: /クイック設定/ }).click();
+    await openQuickSettings(page);
     const remove = page.getByRole("button", { name: "このSignageを削除", exact: true });
     await expect(remove).toBeEnabled();
     await remove.click();
@@ -396,7 +549,7 @@ test("offline Signages can be removed with cancellation, permission failures, an
     await expect(shelf.locator(".equipment-book")).toHaveCount(1);
     await expect(shelf.getByRole("button", { name: /残す端末.*接続待ち/ })).toHaveAttribute("aria-pressed", "true");
     expect(api.rows.has(b)).toBe(false); expect(api.rows.get(a)).toEqual(preserved);
-    await page.getByRole("button", { name: /クイック設定/ }).click();
+    await openQuickSettings(page);
     await remove.click();
     // A committed DELETE with a lost HTTP response is reconciled by a read.
     api.faults.dropDeleteResponse = true;
@@ -420,7 +573,7 @@ test("deletion clears a running Signage and its cache without recreating known b
     await expect.poll(() => api.rows.size).toBe(1);
     const id = [...api.rows.keys()][0];
     await controller.goto(`${baseURL}controller/`);
-    await controller.getByRole("button", { name: /クイック設定/ }).click();
+    await openQuickSettings(controller);
     const ticker = controller.getByLabel("画面下部のスクロール文面");
     await expect(ticker).toBeEnabled(); await ticker.fill("未保存の文面");
     await controller.getByRole("button", { name: "このSignageを削除", exact: true }).click();

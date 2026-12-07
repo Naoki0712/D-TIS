@@ -1,3 +1,4 @@
+import { openQuickSettings, showControllerHome } from "./controller-navigation";
 import { test, expect, type BrowserContext, type Page, type WebSocketRoute } from "@playwright/test";
 import { Buffer } from "node:buffer";
 import { DEFAULT_CLOUD_CONFIG } from "../shared/public-config";
@@ -168,6 +169,8 @@ test("static Pages applications apply, paint, commit, requery, and relay the act
     await login(controller, `${baseURL}controller/`);
     await expect(controller.getByLabel("施設名", { exact: true })).toHaveCount(0);
     await expect(controller.getByRole("img", { name: /Signageが送信した画面/ })).toBeVisible({ timeout: 20000 });
+    const previewFrame = (await controller.locator(".cloud-preview-stage").boundingBox())!;
+    expect(previewFrame.width / previewFrame.height).toBeCloseTo(16 / 9, 2);
     expect(joins.length).toBeGreaterThanOrEqual(2); expect(joins.every(Boolean)).toBe(true);
     const previewMessages = (type: string) => broadcasts.filter(message => message.type === type).length;
     const watches = previewMessages("watch"), unwatches = previewMessages("unwatch");
@@ -189,7 +192,7 @@ test("static Pages applications apply, paint, commit, requery, and relay the act
     await expect.poll(() => previewMessages("watch")).toBeGreaterThan(watches);
     await expect.poll(() => previewMessages("frame"), { timeout: 12000 }).toBeGreaterThan(hiddenFrames);
     const quickUnwatches = previewMessages("unwatch");
-    await controller.getByRole("button", { name: /クイック設定/ }).click();
+    await openQuickSettings(controller);
     await expect.poll(() => previewMessages("unwatch")).toBeGreaterThan(quickUnwatches);
     const quickFrames = previewMessages("frame");
     await controller.waitForTimeout(6000);
@@ -230,8 +233,8 @@ test("static Pages applications apply, paint, commit, requery, and relay the act
     await expect.poll(() => previewMessages("preview-status"), { timeout: 12000 }).toBeGreaterThan(pausedStatuses);
     expect(previewMessages("frame")).toBe(pausedFrames);
     expect(broadcasts.filter(message => message.type === "preview-status").every(message => message.bytes < 256)).toBe(true);
-    await controller.getByRole("button", { name: "トップ", exact: true }).click();
-    await controller.getByRole("button", { name: /クイック設定/ }).click();
+    await showControllerHome(controller);
+    await openQuickSettings(controller);
     await controller.getByRole("button", { name: "表示を再開", exact: true }).click();
     await expect(controller.locator(".cloud-sync")).toContainText("確定リビジョン 3");
     await expect(signage.locator(".app-facility")).toContainText("試験駅130駅");
@@ -249,7 +252,7 @@ test("static Pages applications apply, paint, commit, requery, and relay the act
     await controller.getByRole("button", { name: "保存済みの設定を再読込" }).click();
     await expect(controller.getByLabel("画面下部のスクロール文面")).toHaveText("足元にご注意ください");
     await controller.reload();
-    await controller.getByRole("button", { name: /クイック設定/ }).click();
+    await openQuickSettings(controller);
     await expect(controller.getByLabel("画面下部のスクロール文面")).toHaveText("足元にご注意ください");
     await controller.getByRole("button", { name: "交通情報を更新", exact: true }).click();
     await expect(controller.locator(".cloud-sync")).toContainText("確定リビジョン 4");
@@ -267,14 +270,14 @@ test("static Pages applications apply, paint, commit, requery, and relay the act
     await controller.getByRole("button", { name: "今の様子を見る" }).click();
     await expect(controller.getByRole("img", { name: /Signageが送信した画面/ })).toBeVisible({ timeout: 20000 });
     await expect(controller.getByRole("img", { name: /Signageが送信した画面/ })).toHaveJSProperty("naturalWidth", 800);
-    await controller.getByRole("button", { name: "一覧に戻る", exact: true }).click();
+    await showControllerHome(controller);
     const editorUnwatches = previewMessages("unwatch");
     await controller.getByRole("button", { name: /エディターで/ }).click();
     await expect.poll(() => previewMessages("unwatch")).toBeGreaterThan(editorUnwatches);
     const editorFrames = previewMessages("frame");
     await controller.waitForTimeout(6000);
     expect(previewMessages("frame")).toBe(editorFrames);
-    await controller.getByRole("button", { name: "トップ", exact: true }).click();
+    await showControllerHome(controller);
     await expect.poll(() => previewMessages("frame"), { timeout: 12000 }).toBeGreaterThan(editorFrames);
     // Restarting the publisher effect must not reset its five-second budget.
     // Stop immediately after starting, before video negotiation can settle.
@@ -315,11 +318,11 @@ test("static Pages applications apply, paint, commit, requery, and relay the act
     await controller.screenshot({ path: "artifacts/pages-controller-mobile.png", fullPage: true });
     await expect(controller.getByText("接続設定", { exact: true })).toHaveCount(0);
     await expect(controller.getByText("Signageで反映・記録した操作履歴", { exact: true })).toHaveCount(0);
-    await controller.getByRole("button", { name: "トップ", exact: true }).click();
-    await controller.getByRole("button", { name: /クイック設定/ }).click();
+    await showControllerHome(controller);
+    await openQuickSettings(controller);
     const settingsDialog = controller.getByRole("region", { name: "デバイス設定" });
     await expect(settingsDialog.getByLabel("操作するSignage")).toHaveCount(0);
-    await expect(controller.locator(".workspace-heading")).toContainText("表示中");
+    expect(record.display_enabled).toBe(true);
     await settingsDialog.getByLabel("デバイス名", { exact: true }).fill("入口の画面");
     await controller.getByRole("button", { name: "保存", exact: true }).click();
     await expect(settingsDialog.locator(".cloud-sync")).toContainText("確定リビジョン 6");

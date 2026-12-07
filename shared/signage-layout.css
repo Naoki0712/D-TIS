@@ -55,3 +55,12 @@
 .signage { height: 100svh; }
 .signage-content.unified-layout { display: grid; justify-items: center; align-items: start; overflow: hidden; }
 .signage-content.unified-layout > .signage-screen { max-height: 100%; width: min(100%,calc(var(--board-unit,1vh) * 177.7778)); }
+.signage-layout-part .designed-text,.signage-layout-part .designed-shape { display: block; width: 100%; height: 100%; overflow: hidden; }
+.signage-layout-part .part-arrow { width: 100%; height: 100%; mask-size: 100% 100%; mask-repeat: no-repeat; mask-position: center; -webkit-mask-size: 100% 100%; -webkit-mask-repeat: no-repeat; -webkit-mask-position: center; }
+.part-media-crop,.text-mask-media { width: 100%; height: 100%; overflow: hidden; }
+.signage-layout-part .part-media-crop .signage-media img,.signage-layout-part .part-media-crop .signage-media video,.signage-layout-surface .signage-layout-part .text-mask-media > img,.signage-layout-surface .signage-layout-part .text-mask-media > video { display: block; width: 100%; height: 100%; max-width: none; max-height: none; object-fit: var(--part-media-fit,cover); object-position: var(--part-crop-x,50%) var(--part-crop-y,50%); transform: scale(var(--part-crop-zoom,1)); transform-origin: var(--part-crop-x,50%) var(--part-crop-y,50%); }
+.screen-text-track { animation: part-screen-text linear infinite; }
+.screen-text-track.is-vertical { animation-name: part-screen-text-vertical; }
+@keyframes part-screen-text { from { transform: translateX(var(--screen-start)); } to { transform: translateX(var(--screen-end)); } }
+@keyframes part-screen-text-vertical { from { transform: translateY(var(--screen-start)); } to { transform: translateY(var(--screen-end)); } }
+@media (prefers-reduced-motion: reduce) { .screen-text-track { animation: none; transform: translateX(6.4px); } .screen-text-track.is-vertical { transform: translateY(6.4px); } }

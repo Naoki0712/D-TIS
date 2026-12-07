@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { toJpeg } from "html-to-image";
 import { previewFontCss } from "./preview-fonts";
 import { PreviewCadence, PreviewDemand, previewDimensions, PREVIEW_JPEG_QUALITY,
@@ -137,7 +137,7 @@ export function SignageSharing({ channel, outputId }: { channel: DeviceChannel |
   </aside>;
 }
 
-export function LivePreview({ channel, online }: { channel: DeviceChannel | null; online: boolean }) {
+export function LivePreview({ channel, online, fallback }: { channel: DeviceChannel | null; online: boolean; fallback?: ReactNode }) {
   const [frame, setFrame] = useState<{ jpeg: string; at: string; output: string } | null>(null);
   const [remote, setRemote] = useState<MediaStream | null>(null);
   const [lastResponse, setLastResponse] = useState(0);
@@ -222,9 +222,9 @@ export function LivePreview({ channel, online }: { channel: DeviceChannel | null
     return () => { alive = false; off(); window.clearInterval(timer); closePeer(); void channel.send({ type: "unwatch", viewer }).catch(() => {}); };
   }, [channel, online, visible]);
   const stale = !!frame && now - lastResponse > PREVIEW_WATCH_TTL_MS;
-  return <section className="cloud-preview" aria-label="Signageのライブ画面">
+  return <section className="cloud-preview" aria-label="Signageのライブ画面" data-preview-source={remote && online ? "video" : frame ? "image" : "settings"}>
     <header><h2>Signageのライブ画面</h2><span>{!visible ? "画面確認を一時停止中" : remote && online ? "映像で接続中" : frame && online && !stale ? "画像を確認中（変化時に更新）" : "画面の応答を待っています"}</span></header>
-    <div className="cloud-preview-stage">{remote && online ? <video ref={video} autoPlay playsInline muted aria-label="Signageの共有映像" /> : frame ? <img src={frame.jpeg} alt={`Signageが送信した画面（${frame.output}）`} style={{ opacity: stale || !online ? .45 : 1 }} /> : <p>この画面を表示している間、Signageの表示を約5秒間隔で確認し、変化があれば画像を更新します。<br />Signage側で「映像で画面を共有」を選ぶと、共有映像に切り替わります。</p>}</div>
+    <div className="cloud-preview-stage">{remote && online ? <video ref={video} autoPlay playsInline muted aria-label="Signageの共有映像" /> : frame ? <img src={frame.jpeg} alt={`Signageが送信した画面（${frame.output}）`} style={{ opacity: stale || !online ? .45 : 1 }} /> : fallback ?? <p>この画面を表示している間、Signageの表示を約5秒間隔で確認し、変化があれば画像を更新します。<br />Signage側で「映像で画面を共有」を選ぶと、共有映像に切り替わります。</p>}</div>
     <footer>{frame && <>画像取得: {new Date(frame.at).toLocaleTimeString("ja-JP")} · 出力: {frame.output}{stale || !online ? " · 接続が切れています（最終画像）" : ""}<br /></>}
       {error || "画像はSignageのブラウザーで描画した内容です。映像共有では、共有するSignageタブを選択してください。"}</footer>
   </section>;

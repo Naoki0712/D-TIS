@@ -2,14 +2,26 @@ export type DirectionDisplayMode = "separate" | "combined";
 export type DeviceType = "lcd" | "led" | "bell-switch";
 export type TransitionStyle = "none" | "slide" | "fade" | "flip" | "split-flap" | "zoom";
 export interface ServiceStatus { status: "normal" | "delayed" | "suspended"; delayMinutes: number; message: string }
-export interface PartTextStyle { font: FontPreset; fontSize: number; color: string; weight: 400 | 700; italic: boolean; underline: boolean; align: "left" | "center" | "right"; blink: boolean }
+export interface PartTextStyle {
+  font: FontPreset; fontSize: number; color: string; weight: 400 | 700; italic: boolean; underline: boolean; align: "left" | "center" | "right"; blink: boolean;
+  fit?: "wrap" | "condense" | "flatten";
+  writingMode?: "horizontal" | "vertical";
+  letterSpacing?: number; lineHeight?: number;
+}
+export type PartShape = "rectangle" | "rounded" | "ellipse" | "triangle" | "diamond" | "star" | "hexagon" | "line" | "arrow";
+export interface PartCrop { x: number; y: number; zoom: number }
 export type BoardTextField = "lineName" | "lineSecondary" | "directionName" | "directionSecondary" | "departureTime" | "trainType" | "destinationName" | "destinationSecondary";
 export interface SignagePart {
-  id: string; kind: "departures" | "ticker" | "text" | "media" | "clock";
+  id: string; kind: "departures" | "ticker" | "text" | "media" | "clock" | "shape";
   x: number; y: number; width: number; height: number;
   routeIndex?: number; mediaId?: string; text?: string; style?: PartTextStyle;
   fieldText?: Partial<Record<BoardTextField, string>>;
   fieldStyles?: Partial<Record<BoardTextField, PartTextStyle>>;
+  textVariant?: "plain" | "screen" | "curved" | "mask";
+  curve?: number; scrollSpeed?: number;
+  mediaFit?: "cover" | "contain"; crop?: PartCrop;
+  shape?: PartShape; fill?: string; stroke?: string; strokeWidth?: number;
+  rotation?: number; opacity?: number;
 }
 export interface SignageLayout { parts: SignagePart[] }
 export type FontPreset = "gothic" | "mincho" | "custom";

@@ -11,6 +11,9 @@ import { RouteEditor } from "./RouteEditor";
 import { ContentEditor } from "./ContentEditor";
 import { LayoutEditor } from "./LayoutEditor";
 import { ServiceEditor } from "./ServiceEditor";
+import { SignageScreen } from "../../signage/src/SignageScreen";
+import { displayPages, japanTime } from "../../signage/src/departures";
+import { useDisplayFont } from "../../shared/fonts";
 import type { OdptData } from "../../signage/src/types";
 import type { CatalogLine } from "./catalog";
 import "@fontsource/inter/700.css";
@@ -23,10 +26,21 @@ import "../../shared/fonts.css";
 import "./studio.css";
 import "../../shared/menu.css";
 import "./workspace.css";
+import "./controller-shell.css";
 
 document.documentElement.classList.toggle("windows", navigator.userAgent.includes("Windows"));
 const message = (error: unknown) => error instanceof Error ? error.message : String(error);
 const time = (value: string) => new Date(value).toLocaleString("ja-JP");
+
+function ControllerIcon({ name }: { name: "power" | "hide" | "edit" | "back" | "save" }) {
+  return <svg viewBox="0 0 32 32" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    {name === "power" && <><path d="M16 3v13M8 6a13 13 0 1 0 16 0" /></>}
+    {name === "hide" && <><path d="M3 3l26 26M12 6c9-2 16 10 16 10a29 29 0 0 1-5 6M8 8a26 26 0 0 0-5 8s10 17 23 8M13 13a5 5 0 0 0 7 7" /></>}
+    {name === "edit" && <><path d="m6 21-2 7 7-2L28 9l-5-5L6 21ZM20 7l5 5M6 21l5 5" /></>}
+    {name === "back" && <path d="m20 5-11 11 11 11" />}
+    {name === "save" && <><path d="M5 3h19l5 5v21H3V3h2ZM9 3v9h14V3M8 29V18h16v11" /><circle cx="16" cy="23" r="2" /></>}
+  </svg>;
+}
 
 function App() {
   const [devices, setDevices] = useState<DeviceRecord[]>([]);
@@ -45,6 +59,7 @@ function App() {
   const [error, setError] = useState("");
   const [note, setNote] = useState("");
   const [busy, setBusy] = useState(false);
+  const [editorUploading, setEditorUploading] = useState(false);
   const [now, setNow] = useState(Date.now());
   const [reload, setReload] = useState(0);
   const [newName, setNewName] = useState("");
@@ -52,8 +67,9 @@ function App() {
   const [createdUrl, setCreatedUrl] = useState("");
   const observed = useRef(new Map<string, { stamp: string; online: boolean }>());
   const initialized = useRef(false);
-  const [view, setView] = useState<"home" | "quick" | "editor" | "live">("home");
+  const [view, setView] = useState<"home" | "editor" | "live">("home");
   const [previewData, setPreviewData] = useState<OdptData | null>(null);
+  const [confirmedData, setConfirmedData] = useState<OdptData | null>(null);
   const addDialog = useRef<HTMLDialogElement>(null);
   const deleteDialog = useRef<HTMLDialogElement>(null);
   const [deleteTarget, setDeleteTarget] = useState<{ id: string; name: string } | null>(null);
@@ -68,6 +84,8 @@ function App() {
   const active = devices.find(device => device.id === activeId);
   const output = draft?.devices.find(device => device.id === outputId);
   const config = draft ? effectiveDisplaySettings(draft, outputId) : null;
+  const confirmedConfig = active ? effectiveDisplaySettings(active.settings, outputId) : null;
+  const previewFont = useDisplayFont(confirmedConfig?.appearance);
   const online = !!active?.last_seen_at && now - Date.parse(active.last_seen_at) < 25000;
   const connected = channelStatus === "SUBSCRIBED";
   const canEdit = !!active && !!channel && loadedId === activeId && channelDeviceId === activeId && connected && online && !busy;
@@ -81,7 +99,7 @@ function App() {
     setPreviewData(null);
     void loadOdptData(config, undefined, abort.signal).then(data => { if (!abort.signal.aborted) setPreviewData(data); }).catch(() => {});
     return () => abort.abort();
-  }, [view, activeId, previewSelection]);
+  }, [view, activeId, outputId, previewSelection, reload]);
 
   useEffect(() => {
     let alive = true, polling = false;
@@ -156,9 +174,10 @@ function App() {
   useEffect(() => {
     const abort = new AbortController();
     if (!active) return;
+    setConfirmedData(null);
     setOdptNote("Controller側の交通情報を更新しています…");
     void loadOdptData(effectiveDisplaySettings(active.settings, outputId), undefined, abort.signal, true).then(data => {
-      if (!abort.signal.aborted) setPreviewData(data);
+      if (!abort.signal.aborted) setConfirmedData(data);
       if (!abort.signal.aborted) setOdptNote(data.source === "unavailable" ? data.error ?? "交通情報を取得できません。時間をおいて再度お試しください。"
         : `${data.source === "cache" ? "保存済み" : "ODPT・GTFS取得済み"} · ${data.timetables.length}件の時刻表${data.fetchedAt ? ` · ${time(data.fetchedAt)}` : ""}`);
     }).catch(error => { if (!abort.signal.aborted) setOdptNote(message(error)); });
@@ -226,6 +245,7 @@ function App() {
   }
   function save(event: FormEvent) {
     event.preventDefault();
+    if (editorUploading) { setNote("アップロードが完了してから保存してください。"); return; }
     if (!draft) return;
     if (draft.devices.some(device => !device.name.trim())) { setNote("デバイス名を入力してください。"); return; }
     void operate("settings", { ...draft, updatedAt: new Date().toISOString() });
@@ -277,7 +297,12 @@ function App() {
     await operate("display", { enabled: resuming }, revision);
   }
 
-  return <main className="controller equipment-controller">
+  async function toggleOutputPower() {
+    if (!draft || !output || dirty) return;
+    await operate("settings", { ...draft, devices: draft.devices.map(item => item.id === output.id ? { ...item, enabled: !item.enabled } : item) });
+  }
+
+  return <main className="controller equipment-controller" data-view={view}>
     <AppHeader product="Controller"><div className="equipment-shelf-wrapper"><nav className="equipment-shelf" aria-label="Signage一覧">
       {devices.map(device => {
         const present = !!device.last_seen_at && now - Date.parse(device.last_seen_at) < 25000;
@@ -296,7 +321,6 @@ function App() {
       })}
       <button className="equipment-add" type="button" disabled={busy} aria-label="＋ Signageを追加" title="Signageを追加" onClick={() => { setCreatedUrl(""); addDialog.current?.showModal(); }}>＋</button>
     </nav></div></AppHeader>
-    <nav className="controller-breadcrumb" aria-label="現在のページ"><button type="button" onClick={() => setView("home")} aria-current={view === "home" ? "page" : undefined}>トップ</button>{view !== "home" && <><span>/</span><span aria-current="page">{view === "quick" ? "クイック設定" : view === "editor" ? "エディターで細かく編集" : "今の様子（画面共有）"}</span></>}</nav>
     <section className="page equipment-page">
       {removalNotice && <p className="feedback" role="status">{removalNotice}</p>}
       {error && <p className="feedback error" role="alert">{error}</p>}
@@ -306,15 +330,19 @@ function App() {
         <p className="feedback" role="status">{busy ? deleting ? "Signageを削除しています…" : "描画・記録の完了を待っています…" : note}</p>
         {conflict && <p className="feedback error" role="alert">他のControllerが更新しました。編集中の設定は保持しています。Supabaseから再読込して変更をやり直してください。</p>}
         {output && draft && config ? <section id="equipment-customization" aria-label={`${output.name}の設定`}>
-          <div className="workspace-heading"><h1>{output.name}</h1><span className={online && connected ? "online" : "offline"}>● {online && connected ? active.display_enabled && output.enabled ? "表示中" : "表示停止中" : "接続待ち"}</span></div>
+          <div className="workspace-heading"><h1>{output.name}</h1>{view !== "home" && <button type="button" className="workspace-back" onClick={() => setView("home")}><ControllerIcon name="back" />{view === "editor" ? "編集を終える" : "トップに戻る"}</button>}</div>
           {(view === "home" || view === "live") && <div className={`controller-overview${view === "live" ? " live-expanded" : ""}`}>
-            {view === "home" && <div className="workspace-shortcuts"><button type="button" className="workspace-card quick-card" onClick={() => setView("quick")}><span className="card-symbol" aria-hidden="true">≡</span><strong>クイック設定</strong><span>路線・乗り物・スクロール文<br />写真・動画・デバイス設定など</span><span className="card-arrow" aria-hidden="true">↗</span></button>
-              <button type="button" className="workspace-card editor-card" onClick={() => setView("editor")}><span className="card-symbol" aria-hidden="true">⊞</span><strong>エディターで<br />細かく編集する</strong><span>パーツを置いて、画面をデザイン</span><span className="card-arrow" aria-hidden="true">↗</span></button></div>}
-            <section className="current-screen"><header><h2>今の様子<span>（画面共有）</span></h2><button type="button" onClick={() => setView(view === "live" ? "home" : "live")}>{view === "live" ? "一覧に戻る" : "大きく表示"}</button></header><LivePreview key={activeId} channel={channelDeviceId === activeId && connected ? channel : null} online={online && connected} />
+            <section className="current-screen"><LivePreview key={activeId} channel={channelDeviceId === activeId && connected ? channel : null} online={online && connected}
+              fallback={confirmedConfig && <div className="controller-settings-preview"><SignageScreen settings={confirmedConfig} data={confirmedData} now={japanTime(new Date(now))} pageRoutes={displayPages(confirmedConfig.selectedRoutes, confirmedConfig.directionDisplayMode)[0] ?? []} style={previewFont} /><span className="preview-source-label">設定プレビュー · Signageの画面を待っています</span></div>} />
               <p className="screen-response">{active.last_seen_at ? `最終応答 ${time(active.last_seen_at)}` : "Signageの接続を待っています"}</p></section>
+            <div className="controller-home-actions"><div className={`display-controls${online && connected && active.display_enabled && output.enabled ? " is-showing" : " is-paused"}`}>
+              <span className="display-status" role="status"><span aria-hidden="true" />{online && connected ? active.display_enabled && output.enabled ? "表示中" : "表示停止中" : "接続待ち"}</span>
+              <button type="button" disabled={!canEdit || dirty || conflict} title="Signageの表示出力を切り替えます" onClick={() => void toggleOutputPower()}><ControllerIcon name="power" />{output.enabled ? "電源を切る" : "電源を入れる"}<small>表示出力</small></button>
+              <button type="button" disabled={!canEdit || dirty || conflict} onClick={() => void operate("display", { enabled: !active.display_enabled })}><ControllerIcon name="hide" />{active.display_enabled ? "画面を非表示" : "画面を表示"}</button>
+            </div><button type="button" className="controller-edit-button" aria-label="エディターで細かく編集する" onClick={() => setView("editor")}><ControllerIcon name="edit" />編集する</button></div>
           </div>}
-          {(view === "quick" || view === "editor") && <form onSubmit={save}>
-            {view === "editor" ? <LayoutEditor key={`layout|${activeId}|${output.id}`} settings={config} data={previewData} disabled={!canEdit || conflict} onChange={settings => edit(withOutputSettings(draft, output.id, settings))} /> : <div className="quick-settings"><section className="quick-panel"><h2>駅・バス停と路線</h2>
+          {view === "editor" && <form className="controller-editor-form" onSubmit={save}>
+            <LayoutEditor key={`layout|${activeId}|${output.id}`} settings={config} data={previewData} disabled={!canEdit || conflict} onUploadBusyChange={setEditorUploading} onChange={settings => edit(withOutputSettings(draft, output.id, settings))} quickSettings={<div className="quick-settings"><section className="quick-panel"><h2>駅・バス停と路線</h2>
             <p className="control-help">{catalogNote}</p><p className="control-help">{odptNote}</p><fieldset disabled={!canEdit || conflict}>
             <RouteEditor key={`routes|${activeId}|${output.id}`} settings={config} lines={lines} disabled={!canEdit || conflict} onChange={settings => edit(withOutputSettings(draft, output.id, settings))} />
             <ServiceEditor settings={config} lines={lines} disabled={!canEdit || conflict} onChange={settings => edit(withOutputSettings(draft, output.id, settings))} />
@@ -328,8 +356,8 @@ function App() {
               <p className="control-help cloud-sync">{active.last_seen_at ? `最終応答 ${time(active.last_seen_at)}` : "まだ画面の応答がありません"} · 確定リビジョン {active.revision}</p>
               <a className="preview-link" href={signageUrl} target="_blank" rel="noreferrer">このSignageを開く ↗</a><label>このSignageの専用URL<input readOnly value={signageUrl} onFocus={event => event.target.select()} /></label>
               <div className="device-delete-control"><p>使わなくなったSignageを一覧から削除します。接続待ちの端末も削除できます。</p><button type="button" className="delete-signage-button" disabled={busy} onClick={requestDeletion}>このSignageを削除</button></div>
-            </section></div>}
-            <div className="workspace-save"><span>{dirty ? "未保存の変更があります" : "保存済み"}</span><button type="submit" disabled={!dirty || !canEdit || conflict}>保存</button></div>
+            </section></div>} />
+            <div className="workspace-save"><span>{editorUploading ? "アップロード中…" : busy ? "保存中…" : dirty ? "未保存の変更があります" : "保存済み"}</span><button type="submit" aria-label="保存" disabled={!dirty || !canEdit || conflict || editorUploading}><ControllerIcon name="save" />保存する</button></div>
           </form>}
         </section> : <p>この端末にデバイスを追加してください。</p>}
       </> : <div className="equipment-empty"><h1>Signageを開いてください</h1><p>Signageで同じアカウントにログインすると、ここに端末が表示されます。</p><a className="open-signage" href={appUrl("signage")} target="_blank" rel="noreferrer">Signageを開く ↗</a></div>}

@@ -1,0 +1,81 @@
+/* Controller uses the display itself as its workspace. */
+.equipment-controller { --save-width: 240px; --dock-height: 88px; }
+.equipment-controller .equipment-page { position: relative; padding: 0; min-height: calc(100svh - 100px); }
+.equipment-controller #equipment-customization { position: relative; min-height: calc(100svh - 100px); }
+.equipment-controller .workspace-heading { margin: 0; }
+.workspace-heading h1 { position: absolute; width: 1px; height: 1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.equipment-controller .equipment-page > .feedback:not(:empty),
+.equipment-controller .equipment-page > .connection-notices { position: relative; z-index: 35; margin: 0; padding: 10px 24px; background: #fff4d9; color: #463709; font-size: 13px; }
+.equipment-controller .equipment-page > .feedback.error { background: #ffe0df; color: #811e19; }
+.equipment-controller .equipment-page > .feedback:empty { display: none; }
+.equipment-controller .equipment-page > .feedback[role=status]:not(:empty) { position: absolute; top: 8px; left: 50%; z-index: 32; max-width: min(600px, calc(100% - 48px)); transform: translateX(-50%); padding: 8px 12px; border-radius: 7px; font-size: 12px; pointer-events: none; }
+.equipment-controller .controller-overview { position: relative; display: grid; grid-template-columns: minmax(0, 1fr); justify-items: center; min-height: calc(100svh - 100px); gap: 0; }
+.equipment-controller .current-screen { position: relative; width: min(100%, calc((100dvh - 164px) * 16 / 9)); align-self: start; }
+.equipment-controller .current-screen .cloud-preview { position: relative; padding: 0; margin: 0; border: 0; border-radius: 0; background: #1d1d1d; }
+.equipment-controller .current-screen .cloud-preview-stage { width: 100%; height: auto; min-height: 0; max-height: none; aspect-ratio: 16 / 9; display: grid; place-items: center; overflow: hidden; }
+.equipment-controller .current-screen .cloud-preview-stage > img,
+.equipment-controller .current-screen .cloud-preview-stage > video { display: block; width: 100%; height: 100%; max-height: none; object-fit: contain; }
+.controller-settings-preview { position: relative; width: 100%; }
+.controller-settings-preview .signage-screen { width: 100%; }
+.preview-source-label { position: absolute; top: 10px; left: 12px; max-width: calc(100% - 24px); padding: 5px 9px; border-radius: 5px; color: #ddd; background: #000b; font-size: 11px; font-weight: 400; }
+.equipment-controller .current-screen .cloud-preview > header { position: absolute; z-index: 3; top: 10px; left: 12px; right: auto; padding: 5px 9px; border-radius: 5px; background: #000b; font-size: 11px; font-weight: 400; pointer-events: none; }
+.equipment-controller .current-screen .cloud-preview[data-preview-source=settings] > header { display: none; }
+.equipment-controller .current-screen .cloud-preview > footer,
+.equipment-controller .screen-response { position: absolute; width: 1px; height: 1px; margin: 0; overflow: hidden; clip-path: inset(50%); }
+.controller-home-actions { position: fixed; z-index: 35; bottom: 0; left: 25px; right: 25px; display: flex; justify-content: space-between; align-items: flex-end; gap: 24px; pointer-events: none; }
+.display-controls { display: flex; align-items: center; gap: 24px; padding: 20px 24px 0; min-height: 102px; border: 5px solid #fff; border-bottom: 0; border-radius: 16px 16px 0 0; color: #fff; background: #00bf63; pointer-events: auto; }
+.display-controls.is-paused { background: #535353; }
+.display-status { display: flex; align-items: center; gap: 12px; padding-bottom: 20px; white-space: nowrap; font-size: clamp(22px, 2.6vw, 36px); }
+.display-status > span { width: 32px; height: 32px; border: 3px solid currentColor; border-radius: 50%; }
+.display-controls button,
+.controller-edit-button,
+.workspace-back { display: flex; align-items: center; justify-content: center; gap: 10px; min-height: 76px; padding: 12px 24px; border: 0; border-radius: 11px 11px 0 0; color: #1d1d1d; background: #fff; font-size: clamp(22px, 2.6vw, 36px); white-space: nowrap; }
+.display-controls button { position: relative; padding-bottom: 20px; }
+.display-controls button small { position: absolute; right: 12px; bottom: 4px; font-size: 10px; font-weight: 400; }
+.display-controls button:disabled { opacity: .55; cursor: default; }
+.controller-edit-button { min-height: 82px; border: 5px solid #fff; border-bottom: 0; color: #fff; background: #1d1d1d; pointer-events: auto; }
+.controller-home-actions svg, .workspace-back svg, .workspace-save svg { flex: 0 0 auto; width: 36px; height: 36px; }
+.controller-edit-button:hover { background: #333; }
+.workspace-back { position: absolute; z-index: 41; top: 24px; left: 25px; min-height: 64px; border-radius: 10px; font-size: 28px; box-shadow: 0 2px 12px #0002; }
+.equipment-controller .controller-editor-form { min-height: calc(100svh - 100px); }
+.equipment-controller .workspace-save { width: var(--save-width); height: var(--dock-height); right: 25px; padding: 7px 14px 0; border-radius: 11px 11px 0 0; background: #fff; gap: 0; }
+.equipment-controller .workspace-save::before { display: none; }
+.equipment-controller .workspace-save > span { position: absolute; bottom: 4px; font-size: 10px; color: #555; }
+.equipment-controller .workspace-save button { display: flex; align-items: center; justify-content: center; gap: 12px; min-height: 64px; width: 100%; padding: 0 0 13px; font-size: 34px; color: #1d1d1d; background: transparent; }
+.equipment-controller .workspace-save button:disabled { opacity: .4; }
+body:has(.equipment-controller) .cloud-account { bottom: 112px; right: 16px; z-index: 31; }
+body:has(.equipment-controller) .cloud-account > summary { min-height: 32px; padding: 7px 10px; font-size: 11px; }
+.equipment-controller .equipment-empty { padding: 64px 25px; }
+.equipment-controller .equipment-empty p { max-width: 680px; line-height: 1.8; }
+@media (max-width: 1100px) {
+  .equipment-controller { --save-width: 184px; }
+  .controller-home-actions { left: 16px; right: 16px; gap: 16px; }
+  .display-controls { gap: 14px; padding: 14px 14px 0; min-height: 88px; }
+  .display-status { font-size: 25px; gap: 8px; }
+  .display-status > span { width: 25px; height: 25px; }
+  .display-controls button, .controller-edit-button { padding-inline: 14px; font-size: 25px; min-height: 68px; }
+  .equipment-controller .workspace-save { right: 16px; }
+  .equipment-controller .workspace-save button { font-size: 27px; }
+}
+@media (max-width: 720px) {
+  .equipment-controller { --save-width: 110px; --dock-height: 76px; }
+  .equipment-controller .controller-overview { align-content: center; padding-bottom: 170px; }
+  .controller-home-actions { left: 10px; right: 10px; gap: 10px; }
+  .display-controls { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; padding: 10px 10px 0; min-width: 0; border-width: 3px; border-radius: 12px 12px 0 0; flex: 1; }
+  .display-status { grid-column: 1 / -1; justify-content: center; padding-bottom: 4px; font-size: 21px; }
+  .display-status > span { width: 21px; height: 21px; border-width: 2px; }
+  .display-controls button { min-width: 0; padding: 9px 8px 16px; min-height: 58px; font-size: clamp(12px, 2.7vw, 18px); gap: 5px; }
+  .display-controls button small { font-size: 8px; }
+  .controller-edit-button { min-height: 70px; padding: 10px 12px; border-width: 3px; font-size: 20px; gap: 8px; }
+  .controller-home-actions svg { width: 23px; height: 23px; }
+  .controller-edit-button { flex-direction: column; gap: 5px; }
+  .workspace-back { top: 12px; left: 12px; min-height: 42px; padding: 7px 12px; font-size: 17px; gap: 5px; }
+  .workspace-back svg { width: 23px; height: 23px; }
+  .equipment-controller .workspace-save { right: 10px; padding-inline: 6px; }
+  .equipment-controller .workspace-save button { gap: 6px; font-size: 18px; }
+  .workspace-save svg { width: 23px; height: 23px; }
+  body:has(.equipment-controller) .cloud-account { bottom: 140px; }
+}
+@media (max-width: 420px) {
+  .display-controls button { flex-direction: column; padding-inline: 4px; min-height: 76px; }
+}

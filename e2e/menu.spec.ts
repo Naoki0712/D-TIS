@@ -1,3 +1,4 @@
+import { openQuickSettings } from "./controller-navigation";
 import { test, expect, type Page } from "@playwright/test";
 import { DEFAULT_CLOUD_CONFIG } from "../shared/public-config";
 
@@ -66,7 +67,10 @@ test("Controller device menu selects devices and moves device controls into quic
   await menu.getByRole("button", { name: /^待合室モニター 接続/ }).click();
   await expect(menu.getByRole("button", { name: /^待合室モニター 接続/ })).toHaveAttribute("aria-pressed", "true");
   await expect(menu.locator(".book-settings")).toHaveCount(0);
-  await page.getByRole("button", { name: /クイック設定/ }).click();
+  await expect(page.getByRole("navigation", { name: "現在のページ" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "クイック設定", exact: true })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "エディターで細かく編集する", exact: true })).toBeVisible();
+  await openQuickSettings(page);
   await expect(page.getByRole("region", { name: "デバイス設定" })).toBeVisible();
   await expect(page.getByRole("region", { name: "デバイス設定" }).getByLabel("デバイス名", { exact: true })).toHaveValue("待合室モニター");
   for (const width of [1366, 390, 320]) {
@@ -80,6 +84,9 @@ test("Controller device menu selects devices and moves device controls into quic
     expect(await menu.evaluate(el => getComputedStyle(el).scrollbarWidth)).toBe("thin");
     await page.screenshot({ path: `artifacts/menu-controller-${width}.png` });
   }
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("button", { name: "クイック設定", exact: true })).toHaveAttribute("aria-expanded", "false");
+  await expect(page.getByRole("region", { name: "デバイス設定" })).toHaveCount(0);
 });
 
 test("Signage menu collapses without hiding the display and disconnects through local logout", async ({ page, baseURL }) => {
